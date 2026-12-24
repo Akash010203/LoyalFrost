@@ -1,0 +1,502 @@
+import csv
+import io
+from collections import defaultdict
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, Literal, Optional
+from zoneinfo import ZoneInfo
+
+from fastapi import APIRouter, Depends, Query
+from fastapi.responses import StreamingResponse
+
+from app.core.security import get_owner_store, hash_pin
+from app.core.supabase_client import get_supabase_client
+from app.schemas.customer import CustomerCRMItem, CustomerListResponse
+from app.schemas.store import (
+    AutomationRulesUpdate,
+    DiscountSimulationRequest,
+    StoreSettingsResponse,
+    StoreSettingsUpdate,
+)
+from app.services.discount_engine import SimulationStats, simulate_discount_distribution
+from app.services.phone_utils import mask_phone
+
+router = APIRouter(prefix="/api/v1/dashboard", tags=["Owner Dashboard"])
+IST = ZoneInfo("Asia/Kolkata")
+
+
+def _serialize_store_settings(store: Dict[str, Any]) -> StoreSettingsResponse:
+    return StoreSettingsResponse(
+        id=store["id"],
+        slug=store["slug"],
+        name=store["name"],
+        business_type=store["business_type"],
+        logo_url=store.get("logo_url"),
+        brand_color=store.get("brand_color") or "#0B7CFF",
+        city=store.get("city"),
+        address=store.get("address"),
+        google_review_url=store.get("google_review_url"),
+        offer_headline=store["offer_headline"],
+        offer_subtext=store["offer_subtext"],
+        min_discount=int(store["min_discount"]),
+        max_discount=int(store["max_discount"]),
+        safe_cap=int(store["safe_cap"]),
+        safe_weight=float(store["safe_weight"]),
+        coupon_validity_days=int(store["coupon_validity_days"]),
+        reminder_interval_days=int(store["reminder_interval_days"]),
+        birthday_advance_days=int(store["birthday_advance_days"]),
+        avg_bill_value_inr=int(store["avg_bill_value_inr"]),
+        monthly_message_cap=int(store["monthly_message_cap"]),
+        whatsapp_phone_id=store.get("whatsapp_phone_id"),
+        whatsapp_waba_id=store.get("whatsapp_waba_id"),
+        has_whatsapp_token=bool(store.get("whatsapp_access_token")),
+        is_demo_mode=bool(store.get("is_demo_mode", True)),
+        is_active=bool(store.get("is_active", True)),
+        auto_retention_enabled=bool(store.get("auto_retention_enabled", True)),
+        inactivity_trigger_days=int(store.get("inactivity_trigger_days") or store.get("reminder_interval_days") or 30),
+        max_auto_messages_per_month=int(store.get("max_auto_messages_per_month", 1)),
+        min_days_between_any_promo=int(store.get("min_days_between_any_promo", 14)),
+        quiet_hours_start=int(store.get("quiet_hours_start", 21)),
+        quiet_hours_end=int(store.get("quiet_hours_end", 9)),
+        ai_brand_voice=store.get("ai_brand_voice") or "warm, friendly, concise, local Indian hospitality",
+        created_at=store.get("created_at"),
+    )
+
+
+@router.get("/analytics")
+def get_dashboard_analytics(store: Dict[str, Any] = Depends(get_owner_store)) -> Dict[str, Any]:
+    """KPIs, repeat revenue INR, Meta spend vs cap, upcoming 7d birthdays, 30d capture series, Safe vs Jackpot split."""
+    sb = get_supabase_client()
+    store_id = store["id"]
+    now_utc = datetime.now(timezone.utc)
+    now_ist = datetime.now(IST)
+    month_start = now_utc.replace(day=1, hour=0, minute=0, second=0, microsecond=0).isoformat()
+    thirty_days_ago = (now_utc - timedelta(days=30)).isoformat()
+
+    customers = (
+        sb.table("customers")
+        .select("id, name, phone, birth_month, birth_day, visit_count, opted_in, created_at")
+        .eq("store_id", store_id)
+        .execute()
+    ).data or []
+
+    coupons = (
+        sb.table("coupons")
+        .select("id, is_redeemed, is_jackpot, discount_percent, bill_amount_inr, reward_type, created_at")
+        .eq("store_id", store_id)
+        .execute()
+    ).data or []
+
+    logs_month = (
+        sb.table("message_logs")
+        .select("id, status, estimated_cost_inr")
+        .eq("store_id", store_id)
+        .gte("sent_at", month_start)
+        .execute()
+    ).data or []
+
+    total_customers = len(customers)
+    opted_in_customers = sum(1 for c in customers if c.get("opted_in", True))
+    repeat_customers = sum(1 for c in customers if int(c.get("visit_count") or 1) >= 2)
+
+    total_coupons = len(coupons)
+    redeemed_coupons = [c for c in coupons if c.get("is_redeemed")]
+    redemption_rate = round((len(redeemed_coupons) / total_coupons) * 100, 1) if total_coupons else 0.0
+
+    avg_bill = float(store.get("avg_bill_value_inr", 500))
+    repeat_revenue_inr = sum(
+        float(c["bill_amount_inr"]) if c.get("bill_amount_inr") is not None else avg_bill
+        for c in redeemed_coupons
+    )
+
+    pct_coupons = [c for c in coupons if c.get("reward_type", "percent_discount") == "percent_discount"]
+    jackpot_count = sum(1 for c in pct_coupons if c.get("is_jackpot"))
+    safe_count = len(pct_coupons) - jackpot_count
+
+    meta_spend_inr = round(sum(float(l.get("estimated_cost_inr") or 0) for l in logs_month), 2)
+    monthly_sent = sum(1 for l in logs_month if l.get("status") != "failed")
+
+    # Upcoming 7-day birthdays
+    next_7_pairs = {(now_ist + timedelta(days=d)).month: set() for d in range(8)}
+    for d in range(8):
+        dt = now_ist + timedelta(days=d)
+        next_7_pairs[dt.month].add(dt.day)
+
+    upcoming_birthdays = [
+        {
+            "id": c["id"],
+            "name": c["name"],
+            "masked_phone": mask_phone(c["phone"]),
+            "birth_month": c["birth_month"],
+            "birth_day": c["birth_day"],
+        }
+        for c in customers
+        if c.get("birth_month") in next_7_pairs and c.get("birth_day") in next_7_pairs[c["birth_month"]]
+    ][:12]
+
+    # 30-day capture series
+    daily_counts: Dict[str, int] = defaultdict(int)
+    for c in customers:
+        if c.get("created_at", "") >= thirty_days_ago:
+            day_key = c["created_at"][:10]
+            daily_counts[day_key] += 1
+    capture_series = [
+        {"date": (now_utc - timedelta(days=i)).strftime("%Y-%m-%d"), "captures": daily_counts.get((now_utc - timedelta(days=i)).strftime("%Y-%m-%d"), 0)}
+        for i in range(29, -1, -1)
+    ]
+
+    return {
+        "store": _serialize_store_settings(store).model_dump(),
+        "kpis": {
+            "total_customers": total_customers,
+            "opted_in_customers": opted_in_customers,
+            "repeat_customers": repeat_customers,
+            "coupons_issued": total_coupons,
+            "coupons_redeemed": len(redeemed_coupons),
+            "redemption_rate_pct": redemption_rate,
+            "repeat_revenue_inr": round(repeat_revenue_inr, 2),
+            "monthly_messages_sent": monthly_sent,
+            "monthly_message_cap": int(store.get("monthly_message_cap", 500)),
+            "meta_spend_inr": meta_spend_inr,
+        },
+        "discount_distribution": {
+            "safe_count": safe_count,
+            "jackpot_count": jackpot_count,
+            "safe_pct": round((safe_count / len(pct_coupons)) * 100, 1) if pct_coupons else 85.0,
+            "jackpot_pct": round((jackpot_count / len(pct_coupons)) * 100, 1) if pct_coupons else 15.0,
+        },
+        "upcoming_birthdays": upcoming_birthdays,
+        "capture_series_30d": capture_series,
+    }
+
+
+@router.get("/settings", response_model=StoreSettingsResponse)
+def get_store_settings(store: Dict[str, Any] = Depends(get_owner_store)) -> StoreSettingsResponse:
+    return _serialize_store_settings(store)
+
+
+@router.patch("/settings", response_model=StoreSettingsResponse)
+def update_store_settings(
+    payload: StoreSettingsUpdate,
+    store: Dict[str, Any] = Depends(get_owner_store),
+) -> StoreSettingsResponse:
+    sb = get_supabase_client()
+    data = payload.model_dump(exclude_unset=True)
+    if "cashier_pin" in data:
+        pin = data.pop("cashier_pin")
+        if pin:
+            data["cashier_pin_hash"] = hash_pin(pin)
+    if not data:
+        return _serialize_store_settings(store)
+
+    resp = sb.table("stores").update(data).eq("id", store["id"]).execute()
+    return _serialize_store_settings(resp.data[0])
+
+
+@router.patch("/automation-rules", response_model=StoreSettingsResponse)
+def update_automation_rules(
+    payload: AutomationRulesUpdate,
+    store: Dict[str, Any] = Depends(get_owner_store),
+) -> StoreSettingsResponse:
+    """Update Smart Automatic AI Retention cadence, monthly cap, quiet hours, and voice."""
+    sb = get_supabase_client()
+    data = payload.model_dump(exclude_unset=True)
+    if "inactivity_trigger_days" in data:
+        data["reminder_interval_days"] = data["inactivity_trigger_days"]
+    if not data:
+        return _serialize_store_settings(store)
+
+    resp = sb.table("stores").update(data).eq("id", store["id"]).execute()
+    return _serialize_store_settings(resp.data[0])
+
+
+@router.post("/simulate-discount", response_model=SimulationStats)
+def simulate_discount(
+    payload: DiscountSimulationRequest,
+    store: Dict[str, Any] = Depends(get_owner_store),
+) -> SimulationStats:
+    return simulate_discount_distribution(
+        min_pct=payload.min_discount,
+        max_pct=payload.max_discount,
+        safe_cap=payload.safe_cap,
+        safe_weight=payload.safe_weight,
+        trials=payload.trials,
+    )
+
+
+@router.get("/customers", response_model=CustomerListResponse)
+def list_customers(
+    search: Optional[str] = Query(default=None),
+    segment: Literal["all", "birthdays", "inactive", "vip"] = Query(default="all"),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=25, ge=1, le=100),
+    store: Dict[str, Any] = Depends(get_owner_store),
+) -> CustomerListResponse:
+    sb = get_supabase_client()
+    q = sb.table("customers").select("*", count="exact").eq("store_id", store["id"])
+
+    if segment == "birthdays":
+        q = q.eq("birth_month", datetime.now(IST).month)
+    elif segment == "inactive":
+        days = int(store.get("inactivity_trigger_days") or 30)
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+        q = q.lte("last_visit_at", cutoff)
+    elif segment == "vip":
+        q = q.gte("visit_count", 3)
+
+    if search and search.strip():
+        term = search.strip()
+        q = q.or_(f"name.ilike.%{term}%,phone.ilike.%{term}%")
+
+    start = (page - 1) * page_size
+    end = start + page_size - 1
+    resp = q.order("last_visit_at", desc=True).range(start, end).execute()
+
+    items = [
+        CustomerCRMItem(
+            id=c["id"],
+            name=c["name"],
+            phone=c["phone"],
+            masked_phone=mask_phone(c["phone"]),
+            birth_month=c.get("birth_month"),
+            birth_day=c.get("birth_day"),
+            visit_count=int(c.get("visit_count") or 1),
+            last_visit_at=c["last_visit_at"],
+            last_promo_sent_at=c.get("last_promo_sent_at"),
+            opted_in=bool(c.get("opted_in", True)),
+            created_at=c["created_at"],
+        )
+        for c in (resp.data or [])
+    ]
+    return CustomerListResponse(
+        items=items,
+        total=int(resp.count or len(items)),
+        page=page,
+        page_size=page_size,
+    )
+
+
+@router.get("/customers/export")
+def export_customers_csv(store: Dict[str, Any] = Depends(get_owner_store)) -> StreamingResponse:
+    """Stream downloadable UTF-8 CSV of all customers for this store."""
+    sb = get_supabase_client()
+    rows = (
+        sb.table("customers")
+        .select("name, phone, birth_month, birth_day, visit_count, last_visit_at, opted_in, created_at")
+        .eq("store_id", store["id"])
+        .order("created_at", desc=True)
+        .execute()
+    ).data or []
+
+    def generate():
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow(
+            ["Name", "Phone", "Birth Month", "Birth Day", "Visits", "Last Visit", "Opted In", "Joined At"]
+        )
+        yield buf.getvalue()
+        buf.seek(0)
+        buf.truncate(0)
+
+        for r in rows:
+            writer.writerow(
+                [
+                    r.get("name", ""),
+                    r.get("phone", ""),
+                    r.get("birth_month") or "",
+                    r.get("birth_day") or "",
+                    r.get("visit_count", 1),
+                    r.get("last_visit_at", ""),
+                    "Yes" if r.get("opted_in", True) else "No",
+                    r.get("created_at", ""),
+                ]
+            )
+            yield buf.getvalue()
+            buf.seek(0)
+            buf.truncate(0)
+
+    filename = f"{store['slug']}-customers.csv"
+    return StreamingResponse(
+        generate(),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@router.get("/logs")
+def list_message_logs(
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=30, ge=1, le=100),
+    store: Dict[str, Any] = Depends(get_owner_store),
+) -> Dict[str, Any]:
+    sb = get_supabase_client()
+    start = (page - 1) * page_size
+    end = start + page_size - 1
+    resp = (
+        sb.table("message_logs")
+        .select("*, customers(name, phone)", count="exact")
+        .eq("store_id", store["id"])
+        .order("sent_at", desc=True)
+        .range(start, end)
+        .execute()
+    )
+    items = []
+    for row in resp.data or []:
+        cust = row.get("customers") or {}
+        items.append(
+            {
+                "id": row["id"],
+                "customer_name": cust.get("name", "Customer"),
+                "masked_phone": mask_phone(cust.get("phone", "")),
+                "template_name": row["template_name"],
+                "message_category": row["message_category"],
+                "trigger_type": row["trigger_type"],
+                "rendered_preview": row["rendered_preview"],
+                "status": row["status"],
+                "estimated_cost_inr": float(row.get("estimated_cost_inr") or 0),
+                "error_message": row.get("error_message"),
+                "sent_at": row["sent_at"],
+            }
+        )
+    return {
+        "items": items,
+        "total": int(resp.count or len(items)),
+        "page": page,
+        "page_size": page_size,
+    }
+
+
+# =========================================================================
+# OWNER CASHIER PIN & AUTHORIZED STAFF ACCESS CONTROLS
+# =========================================================================
+from urllib.parse import quote
+from app.core.security import hash_pin
+from app.schemas.coupon import (
+    CashierInviteResponse,
+    CashierPinUpdateRequest,
+    CashierStaffCreateRequest,
+    CashierStaffResponse,
+    CashierStaffUpdateRequest,
+)
+from app.services.phone_utils import normalize_indian_phone
+
+
+@router.put("/cashier-pin")
+def update_cashier_pin(
+    payload: CashierPinUpdateRequest,
+    store: Dict[str, Any] = Depends(get_owner_store),
+) -> Dict[str, Any]:
+    """Allow store owner to rotate the 4-6 digit Cashier Counter PIN (bcrypt hashed)."""
+    sb = get_supabase_client()
+    sb.table("stores").update({"cashier_pin_hash": hash_pin(payload.new_pin)}).eq(
+        "id", store["id"]
+    ).execute()
+    return {"success": True, "message": "Cashier PIN updated successfully."}
+
+
+@router.get("/cashiers", response_model=list[CashierStaffResponse])
+def list_authorized_cashiers(
+    store: Dict[str, Any] = Depends(get_owner_store),
+):
+    sb = get_supabase_client()
+    resp = (
+        sb.table("store_cashiers")
+        .select("*")
+        .eq("store_id", store["id"])
+        .order("created_at", desc=True)
+        .execute()
+    )
+    return resp.data or []
+
+
+@router.post("/cashiers", response_model=CashierStaffResponse, status_code=201)
+def add_authorized_cashier(
+    payload: CashierStaffCreateRequest,
+    store: Dict[str, Any] = Depends(get_owner_store),
+):
+    phone_e164 = normalize_indian_phone(payload.phone)
+    if not phone_e164:
+        raise HTTPException(status_code=422, detail="Enter a valid 10-digit Indian mobile number.")
+    sb = get_supabase_client()
+    resp = (
+        sb.table("store_cashiers")
+        .upsert(
+            {
+                "store_id": store["id"],
+                "name": payload.name.strip(),
+                "phone_e164": phone_e164,
+                "role": payload.role.strip() or "Cashier",
+                "is_active": True,
+            },
+            on_conflict="store_id,phone_e164",
+        )
+        .execute()
+    )
+    return resp.data[0]
+
+
+@router.patch("/cashiers/{staff_id}", response_model=CashierStaffResponse)
+def update_authorized_cashier(
+    staff_id: str,
+    payload: CashierStaffUpdateRequest,
+    store: Dict[str, Any] = Depends(get_owner_store),
+):
+    data = payload.model_dump(exclude_unset=True)
+    if not data:
+        raise HTTPException(status_code=400, detail="No fields provided.")
+    sb = get_supabase_client()
+    resp = (
+        sb.table("store_cashiers")
+        .update(data)
+        .eq("id", staff_id)
+        .eq("store_id", store["id"])
+        .execute()
+    )
+    if not resp.data:
+        raise HTTPException(status_code=404, detail="Cashier staff member not found.")
+    return resp.data[0]
+
+
+@router.delete("/cashiers/{staff_id}")
+def delete_authorized_cashier(
+    staff_id: str,
+    store: Dict[str, Any] = Depends(get_owner_store),
+) -> Dict[str, Any]:
+    sb = get_supabase_client()
+    sb.table("store_cashiers").delete().eq("id", staff_id).eq("store_id", store["id"]).execute()
+    return {"success": True}
+
+
+@router.get("/cashiers/{staff_id}/invite", response_model=CashierInviteResponse)
+def get_cashier_invite(
+    staff_id: str,
+    frontend_url: str = Query(default="https://app.loyalfrost.in"),
+    store: Dict[str, Any] = Depends(get_owner_store),
+):
+    sb = get_supabase_client()
+    resp = (
+        sb.table("store_cashiers")
+        .select("*")
+        .eq("id", staff_id)
+        .eq("store_id", store["id"])
+        .limit(1)
+        .execute()
+    )
+    if not resp.data:
+        raise HTTPException(status_code=404, detail="Cashier staff member not found.")
+    staff = resp.data[0]
+    if not staff.get("is_active", True):
+        raise HTTPException(status_code=403, detail="Cashier staff member is currently paused.")
+    cashier_url = f"{frontend_url.rstrip('/')}/redeem/{store['slug']}"
+    message_text = (
+        f"Hi {staff['name']}, you are authorized as {staff['role']} for {store['name']} on LoyalFrost.\n"
+        f"Cashier Screen: {cashier_url}\n"
+        f"Enter the store's active 4-digit PIN (shared securely by the owner) to verify vouchers and calculate bills."
+    )
+    digits = staff["phone_e164"].replace("+", "")
+    return CashierInviteResponse(
+        staff_name=staff["name"],
+        phone_e164=staff["phone_e164"],
+        cashier_url=cashier_url,
+        message_text=message_text,
+        whatsapp_url=f"https://wa.me/{digits}?text={quote(message_text)}",
+    )

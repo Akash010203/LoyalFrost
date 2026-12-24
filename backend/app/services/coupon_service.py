@@ -1,0 +1,293 @@
+import re
+import secrets
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, Optional
+
+from fastapi import HTTPException, status
+
+from app.core.supabase_client import get_supabase_client
+
+# Unambiguous uppercase alphanumeric alphabet (excludes 0, O, 1, I, L)
+SAFE_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"
+
+TRIGGER_PREFIX = {
+    "welcome": "WELC",
+    "birthday": "BDAY",
+    "inactive_reminder": "COME",
+    "festival_campaign": "FEST",
+    "expiry_reminder": "SAVE",
+    "manual_discount": "PROMO",
+    "flat_gift_card": "GIFT",
+    "freebie_item": "FREE",
+}
+
+
+def _random_code_suffix(length: int = 4) -> str:
+    return "".join(secrets.choice(SAFE_ALPHABET) for _ in range(length))
+
+
+def generate_coupon_code(
+    trigger_type: str,
+    discount_pct: Optional[int] = None,
+    reward_type: str = "percent_discount",
+    flat_amount_inr: Optional[int] = None,
+    freebie_label: Optional[str] = None,
+) -> str:
+    """
+    Generate anti-fraud unambiguous coupon codes:
+    - percent_discount: BDAY-07-K9M4 / WELC-12-X4P7
+    - flat_gift_card:   GIFT-250-K8M4
+    - freebie_item:     FREE-COF-X9R2
+    """
+    suffix = _random_code_suffix(4)
+    if reward_type == "flat_gift_card":
+        amt = int(flat_amount_inr or 100)
+        return f"GIFT-{amt}-{suffix}"
+    if reward_type == "freebie_item":
+        clean_tag = re.sub(r"[^A-Za-z]", "", (freebie_label or "PERK").upper())[:3] or "PRK"
+        return f"FREE-{clean_tag}-{suffix}"
+
+    prefix = TRIGGER_PREFIX.get(trigger_type, "LOYL")
+    pct = int(discount_pct or 5)
+    return f"{prefix}-{pct:02d}-{suffix}"
+
+
+def format_reward_badge(coupon: Dict[str, Any]) -> str:
+    """Return cashier-friendly unambiguous reward badge text."""
+    reward_type = coupon.get("reward_type") or "percent_discount"
+    min_bill = int(coupon.get("min_bill_inr") or 0)
+    min_bill_str = f" (Min Bill: ₹{min_bill})" if min_bill > 0 else ""
+
+    if reward_type == "flat_gift_card":
+        amt = coupon.get("flat_amount_inr") or 0
+        return f"🎁 ₹{amt} GIFT CARD{min_bill_str}"
+    if reward_type == "freebie_item":
+        label = coupon.get("freebie_label") or "Complimentary Perk"
+        return f"🎉 FREE: {label}{min_bill_str}"
+
+    pct = coupon.get("discount_percent") or 0
+    return f"🏷️ {pct}% OFF TOTAL BILL{min_bill_str}"
+
+
+def create_coupon_record(
+    store_id: str,
+    customer_id: str,
+    trigger_type: str,
+    validity_days: int = 14,
+    reward_type: str = "percent_discount",
+    discount_percent: Optional[int] = None,
+    is_jackpot: bool = False,
+    flat_amount_inr: Optional[int] = None,
+    min_bill_inr: int = 0,
+    freebie_label: Optional[str] = None,
+    personal_note: Optional[str] = None,
+    issued_by: str = "system_auto",
+    manual_dispatch_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Persist a unique coupon row in Supabase with collision retry."""
+    sb = get_supabase_client()
+    expires_at = datetime.now(timezone.utc) + timedelta(days=validity_days)
+
+    for _ in range(5):
+        code = generate_coupon_code(
+            trigger_type=trigger_type,
+            discount_pct=discount_percent,
+            reward_type=reward_type,
+            flat_amount_inr=flat_amount_inr,
+            freebie_label=freebie_label,
+        )
+        row: Dict[str, Any] = {
+            "store_id": store_id,
+            "customer_id": customer_id,
+            "code": code,
+            "reward_type": reward_type,
+            "discount_percent": discount_percent,
+            "is_jackpot": is_jackpot,
+            "trigger_type": trigger_type,
+            "expires_at": expires_at.isoformat(),
+            "is_redeemed": False,
+            "flat_amount_inr": flat_amount_inr,
+            "min_bill_inr": min_bill_inr,
+            "freebie_label": freebie_label,
+            "personal_note": personal_note,
+            "issued_by": issued_by,
+        }
+        if manual_dispatch_id:
+            row["manual_dispatch_id"] = manual_dispatch_id
+        try:
+            resp = sb.table("coupons").insert(row).execute()
+            if resp.data:
+                return resp.data[0]
+        except Exception:
+            continue
+
+    raise HTTPException(
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        detail="Unable to generate a unique coupon code. Please retry.",
+    )
+
+
+def verify_coupon_lookup(store_id: str, query: str) -> Dict[str, Any]:
+    """
+    Match exact uppercase coupon code OR last 4-10 digits of customer phone.
+    Returns combined coupon + customer dictionary.
+    """
+    sb = get_supabase_client()
+    cleaned = query.strip().upper()
+
+    # 1. Exact coupon code lookup
+    by_code = (
+        sb.table("coupons")
+        .select("*, customers(id, name, phone, visit_count)")
+        .eq("store_id", store_id)
+        .eq("code", cleaned)
+        .limit(1)
+        .execute()
+    )
+    if by_code.data:
+        return by_code.data[0]
+
+    # 2. Fallback: last 4-10 digits of customer phone
+    digits = re.sub(r"\D", "", cleaned)
+    if 4 <= len(digits) <= 10:
+        cust_resp = (
+            sb.table("customers")
+            .select("id, name, phone, visit_count")
+            .eq("store_id", store_id)
+            .ilike("phone", f"%{digits}")
+            .order("last_visit_at", desc=True)
+            .limit(5)
+            .execute()
+        )
+        if cust_resp.data:
+            customer_ids = [c["id"] for c in cust_resp.data]
+            coupon_resp = (
+                sb.table("coupons")
+                .select("*, customers(id, name, phone, visit_count)")
+                .eq("store_id", store_id)
+                .in_("customer_id", customer_ids)
+                .order("is_redeemed", desc=False)
+                .order("created_at", desc=True)
+                .limit(1)
+                .execute()
+            )
+            if coupon_resp.data:
+                return coupon_resp.data[0]
+
+    raise HTTPException(
+        status_code=status.HTTP_404_NOT_FOUND,
+        detail="No matching coupon found for that code or phone digits.",
+    )
+
+
+
+def compute_bill_discount(
+    reward_type: str,
+    bill_amount_inr: Optional[float],
+    discount_percent: Optional[int] = None,
+    flat_amount_inr: Optional[int] = None,
+    min_bill_inr: int = 0,
+) -> Dict[str, Optional[float]]:
+    """Compute exact discount_amount_inr and final_payable_inr for cashier billing math."""
+    if bill_amount_inr is None or bill_amount_inr <= 0:
+        return {"discount_amount_inr": None, "final_payable_inr": None}
+    bill = round(float(bill_amount_inr), 2)
+    if min_bill_inr and bill < float(min_bill_inr):
+        return {"discount_amount_inr": 0.0, "final_payable_inr": bill}
+    discount = 0.0
+    if reward_type == "flat_gift_card" and flat_amount_inr:
+        discount = min(bill, float(flat_amount_inr))
+    elif reward_type == "percent_discount" and discount_percent:
+        discount = round((bill * float(discount_percent)) / 100.0, 2)
+    final_payable = round(max(0.0, bill - discount), 2)
+    return {"discount_amount_inr": round(discount, 2), "final_payable_inr": final_payable}
+
+
+def redeem_coupon_atomic(
+    store_id: str,
+    coupon_id: str,
+    bill_amount_inr: Optional[float] = None,
+) -> Dict[str, Any]:
+    """
+    Atomically verify is_redeemed=False and expires_at > now(), mark redeemed,
+    and increment customer visit_count + last_visit_at.
+    """
+    sb = get_supabase_client()
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    existing_resp = (
+        sb.table("coupons")
+        .select("*, customers(id, name, phone, visit_count)")
+        .eq("store_id", store_id)
+        .eq("id", coupon_id)
+        .limit(1)
+        .execute()
+    )
+    if not existing_resp.data:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Coupon not found.")
+
+    coupon = existing_resp.data[0]
+    if coupon.get("is_redeemed"):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Coupon already redeemed at {coupon.get('redeemed_at')}.",
+        )
+
+    expires_at = datetime.fromisoformat(coupon["expires_at"].replace("Z", "+00:00"))
+    if expires_at < datetime.now(timezone.utc):
+        raise HTTPException(
+            status_code=status.HTTP_410_GONE,
+            detail="This coupon has expired.",
+        )
+
+    min_bill = int(coupon.get("min_bill_inr") or 0)
+    if bill_amount_inr is not None and min_bill > 0 and bill_amount_inr < min_bill:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Minimum bill amount of ₹{min_bill} is required for this voucher.",
+        )
+
+    bill_math = compute_bill_discount(
+        reward_type=coupon.get("reward_type") or "percent_discount",
+        bill_amount_inr=bill_amount_inr,
+        discount_percent=coupon.get("discount_percent"),
+        flat_amount_inr=coupon.get("flat_amount_inr"),
+        min_bill_inr=min_bill,
+    )
+
+    # Atomic conditional update (guards against concurrent double-clicks)
+    updated_resp = (
+        sb.table("coupons")
+        .update(
+            {
+                "is_redeemed": True,
+                "redeemed_at": now_iso,
+                "bill_amount_inr": bill_amount_inr,
+                "discount_amount_inr": bill_math["discount_amount_inr"],
+                "final_payable_inr": bill_math["final_payable_inr"],
+            }
+        )
+        .eq("id", coupon_id)
+        .eq("store_id", store_id)
+        .eq("is_redeemed", False)
+        .execute()
+    )
+    if not updated_resp.data:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Coupon was already redeemed by another cashier.",
+        )
+
+    customer = coupon.get("customers") or {}
+    new_visit_count = int(customer.get("visit_count") or 1) + 1
+    sb.table("customers").update(
+        {
+            "visit_count": new_visit_count,
+            "last_visit_at": now_iso,
+        }
+    ).eq("id", coupon["customer_id"]).eq("store_id", store_id).execute()
+
+    result = updated_resp.data[0]
+    result["customer_name"] = customer.get("name", "Valued Customer")
+    result["new_visit_count"] = new_visit_count
+    return result
