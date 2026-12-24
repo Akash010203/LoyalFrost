@@ -59,6 +59,8 @@ class ManualDispatchPayload(BaseModel):
     message_headline: str = Field(min_length=2, max_length=120)
     custom_body_note: str = Field(min_length=2, max_length=320)
     reward_config: Optional[RewardConfig] = None
+    image_url: Optional[str] = Field(default=None, max_length=600)
+    ai_enhanced: bool = True
     bypass_cooldown_for_single: bool = False
 
 
@@ -72,6 +74,7 @@ class PreviewDispatchResponse(BaseModel):
     master_template_name: str
     sample_whatsapp_bubble_text: str
     sample_coupon_code: Optional[str] = None
+    image_url: Optional[str] = None
 
 
 class SendManualResponse(BaseModel):
@@ -91,6 +94,8 @@ class ManualHistoryItem(BaseModel):
     message_headline: str
     custom_body_note: str
     reward_config: Optional[Dict[str, Any]] = None
+    image_url: Optional[str] = None
+    ai_enhanced: bool = True
     eligible_count: int
     skipped_antispam_count: int
     sent_count: int

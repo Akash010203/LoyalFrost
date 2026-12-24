@@ -8,6 +8,7 @@ class CampaignGenerateRequest(BaseModel):
     tone: Literal["warm", "festive", "luxury", "playful", "urgent"] = "warm"
     include_discount: bool = True
     extra_notes: Optional[str] = Field(default=None, max_length=300)
+    image_url: Optional[str] = Field(default=None, max_length=600)
 
 
 class CampaignItem(BaseModel):
@@ -17,6 +18,7 @@ class CampaignItem(BaseModel):
     meta_template_name: str
     generated_body: str
     discount_enabled: bool
+    image_url: Optional[str] = None
     status: str
     recipient_count: int
     sent_at: Optional[datetime] = None

@@ -27,6 +27,13 @@ class AdminCreateStoreRequest(BaseModel):
     google_review_url: Optional[str] = None
     cashier_pin: str = Field(default="1234", pattern=r"^\d{4,6}$")
     owner_email: Optional[str] = None
+    owner_phone_e164: Optional[str] = None
+    whatsapp_sender_phone: Optional[str] = None
+    whatsapp_phone_number_id: Optional[str] = None
+    whatsapp_access_token: Optional[str] = None
+    capture_mode: str = Field(default="qr_scan", pattern=r"^(qr_scan|cashier_manual)$")
+    subscription_end_date: Optional[str] = None
+    daily_jackpot_limit: int = Field(default=1, ge=0, le=50)
     monthly_message_cap: int = Field(default=500, ge=50, le=100000)
     is_demo_mode: bool = True
 
@@ -35,6 +42,14 @@ class AdminUpdateStoreRequest(BaseModel):
     is_active: Optional[bool] = None
     is_demo_mode: Optional[bool] = None
     monthly_message_cap: Optional[int] = Field(default=None, ge=10, le=100000)
+    capture_mode: Optional[str] = Field(default=None, pattern=r"^(qr_scan|cashier_manual)$")
+    whatsapp_sender_phone: Optional[str] = None
+    whatsapp_phone_number_id: Optional[str] = None
+    whatsapp_access_token: Optional[str] = None
+    owner_email: Optional[str] = None
+    owner_phone_e164: Optional[str] = None
+    subscription_end_date: Optional[str] = None
+    daily_jackpot_limit: Optional[int] = Field(default=None, ge=0, le=50)
     reminder_days: Optional[int] = Field(default=None, ge=1, le=365)
     custom_business_type: Optional[str] = Field(default=None, max_length=80)
     lat: Optional[float] = Field(default=None, ge=-90, le=90)
@@ -51,8 +66,18 @@ class AdminStoreSummary(BaseModel):
     city: Optional[str] = None
     lat: Optional[float] = None
     lng: Optional[float] = None
+    owner_email: Optional[str] = None
+    owner_phone_e164: Optional[str] = None
+    unique_qr_token: Optional[str] = None
+    whatsapp_sender_phone: Optional[str] = None
+    whatsapp_phone_number_id: Optional[str] = None
+    capture_mode: str = "qr_scan"
+    subscription_end_date: Optional[str] = None
+    daily_jackpot_limit: int = 1
     is_active: bool
     is_demo_mode: bool
+    is_trial_demo: bool = False
+    trial_expires_at: Optional[datetime] = None
     monthly_message_cap: int
     customer_count: int = 0
     messages_this_month: int = 0

@@ -18,8 +18,12 @@ from app.schemas.messaging import (
 )
 from app.services.ai_campaign_service import generate_manual_copy_options
 from app.services.antispam_guard import can_send_promo, get_store_monthly_send_count
-from app.services.coupon_service import create_coupon_record, generate_coupon_code
-from app.services.discount_engine import generate_weighted_discount
+from app.services.coupon_service import (
+    create_coupon_record,
+    generate_coupon_code,
+    get_jackpots_awarded_today,
+)
+from app.services.discount_engine import roll_weighted_discount
 from app.services.master_templates import (
     render_master_template,
     resolve_manual_master_template,
@@ -106,7 +110,7 @@ def _build_template_params(
             valid_till,
         ]
     elif template_name == "owner_freebie_perk":
-        freebie = (rc.freebie_label if rc and rc.freebie_label else "a Complimentary Perk")
+        freebie = rc.freebie_label if rc and rc.freebie_label else "a Complimentary Perk"
         params = [
             customer_name,
             store["name"],
@@ -138,6 +142,8 @@ async def _execute_manual_dispatch_bg(
     total_cost = 0.0
     rc = payload.reward_config
     validity_days = rc.validity_days if rc else int(store.get("coupon_validity_days", 14))
+    jackpots_today = get_jackpots_awarded_today(store["id"])
+    daily_jp_limit = int(store.get("daily_jackpot_limit") or 1)
 
     for cust in eligible_customers:
         coupon_id: Optional[str] = None
@@ -182,13 +188,20 @@ async def _execute_manual_dispatch_bg(
                 reward_display = label
             else:
                 if rc.use_weighted_roll or not rc.discount_percent:
-                    roll = generate_weighted_discount(
-                        int(store["min_discount"]),
-                        int(store["max_discount"]),
-                        int(store["safe_cap"]),
-                        float(store["safe_weight"]),
+                    roll = roll_weighted_discount(
+                        min_discount=int(store["min_discount"]),
+                        max_discount=int(store["max_discount"]),
+                        safe_cap=int(store["safe_cap"]),
+                        safe_weight=float(store["safe_weight"]),
+                        discount_mode=store.get("discount_mode") or "weighted_default",
+                        custom_reward_slots=store.get("custom_reward_slots"),
+                        visit_count=max(2, int(cust.get("visit_count") or 1)),
+                        jackpots_awarded_today=jackpots_today,
+                        daily_jackpot_limit=daily_jp_limit,
                     )
-                    pct = roll.discount_percent
+                    if roll.is_jackpot:
+                        jackpots_today += 1
+                    pct = max(1, roll.discount_percent)
                     is_jackpot = roll.is_jackpot
                 else:
                     pct = int(rc.discount_percent)
@@ -228,6 +241,7 @@ async def _execute_manual_dispatch_bg(
             message_category="marketing",
             coupon_id=coupon_id,
             manual_dispatch_id=dispatch_id,
+            image_url=payload.image_url,
         )
         if res["status"] in ("sent", "demo_simulated"):
             sent_count += 1
@@ -334,6 +348,7 @@ def preview_manual_dispatch(
         master_template_name=template_name,
         sample_whatsapp_bubble_text=rendered,
         sample_coupon_code=sample_code,
+        image_url=payload.image_url,
     )
 
 
@@ -387,6 +402,8 @@ def send_manual_dispatch(
                 "message_headline": payload.message_headline,
                 "custom_body_note": payload.custom_body_note,
                 "reward_config": payload.reward_config.model_dump() if payload.reward_config else None,
+                "image_url": payload.image_url,
+                "ai_enhanced": payload.ai_enhanced,
                 "eligible_count": len(eligible),
                 "skipped_antispam_count": skipped_antispam,
                 "sent_count": 0,
@@ -453,6 +470,8 @@ def get_manual_history(store: Dict[str, Any] = Depends(get_owner_store)) -> Manu
             message_headline=r["message_headline"],
             custom_body_note=r["custom_body_note"],
             reward_config=r.get("reward_config"),
+            image_url=r.get("image_url"),
+            ai_enhanced=bool(r.get("ai_enhanced", True)),
             eligible_count=int(r.get("eligible_count") or 0),
             skipped_antispam_count=int(r.get("skipped_antispam_count") or 0),
             sent_count=int(r.get("sent_count") or 0),

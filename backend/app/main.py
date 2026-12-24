@@ -1,11 +1,13 @@
 from contextlib import asynccontextmanager
+import os
 from typing import Any, Dict, Optional
 from zoneinfo import ZoneInfo
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 
@@ -15,6 +17,7 @@ from app.routers import (
     campaigns,
     cashier_redeem,
     cron_jobs,
+    demo_trial,
     manual_messaging,
     owner_dashboard,
     public_capture,
@@ -47,7 +50,7 @@ settings = get_settings()
 
 app = FastAPI(
     title=settings.app_name,
-    version="1.0.0",
+    version="2.0.0",
     description="Multi-Tenant QR-to-WhatsApp Loyalty, Weighted Rewards & AI Retention SaaS API",
     lifespan=lifespan,
 )
@@ -68,12 +71,26 @@ app.add_middleware(
 # Register Versioned Routers
 app.include_router(public_capture.router)
 app.include_router(cashier_redeem.router)
-app.include_router(owner_dashboard.router)
+app.include_router(owner_dashboard.router, prefix="/api/v1/owner")
+app.include_router(owner_dashboard.router, prefix="/api/v1/dashboard", include_in_schema=False)
 app.include_router(campaigns.router)
 app.include_router(manual_messaging.router)
 app.include_router(whatsapp_webhook.router)
 app.include_router(cron_jobs.router)
 app.include_router(super_admin.router)
+app.include_router(demo_trial.router)
+
+
+@app.get("/api/v1/media/{filename}", name="get_uploaded_media", tags=["Media"])
+def get_uploaded_media(filename: str):
+    """Serve uploaded campaign promo images for previews and Meta WhatsApp media headers."""
+    safe = os.path.basename(filename)
+    if not safe or safe != filename or ".." in safe:
+        raise HTTPException(status_code=400, detail="Invalid filename.")
+    target = owner_dashboard.MEDIA_DIR / safe
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail="Media file not found.")
+    return FileResponse(target)
 
 
 @app.get("/health", tags=["Health"])

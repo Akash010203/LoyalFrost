@@ -58,10 +58,10 @@ export default function HomePage() {
                   Try Live QR Demo
                 </Link>
                 <Link
-                  href="/dashboard"
-                  className="inline-flex h-12 items-center justify-center rounded-xl border border-[#E2E8F0] bg-white px-6 text-sm font-semibold text-[#0F172A] hover:bg-[#F6F8FB] transition"
+                  href="/demo"
+                  className="inline-flex h-12 items-center justify-center rounded-xl border border-[#BFDBFE] bg-[#EFF6FF] px-6 text-sm font-semibold text-[#0B63F6] hover:bg-[#0B63F6] hover:text-white transition"
                 >
-                  Open Owner Portal
+                  Start 1-Day Owner Demo
                 </Link>
               </div>
 

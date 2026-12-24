@@ -1,5 +1,5 @@
-from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List
+from datetime import date, datetime, timedelta, timezone
+from typing import Any, Dict
 from zoneinfo import ZoneInfo
 
 from app.core.supabase_client import get_supabase_client
@@ -9,12 +9,43 @@ from app.services.antispam_guard import (
     get_store_monthly_send_count,
     is_within_quiet_hours,
 )
-from app.services.coupon_service import create_coupon_record
-from app.services.discount_engine import generate_weighted_discount
+from app.services.coupon_service import create_coupon_record, get_jackpots_awarded_today
+from app.services.discount_engine import roll_weighted_discount
 from app.services.master_templates import render_master_template
-from app.services.whatsapp_client import send_whatsapp_template
+from app.services.whatsapp_client import send_whatsapp_owner_alert, send_whatsapp_template
 
 IST = ZoneInfo("Asia/Kolkata")
+
+
+async def run_subscription_renewal_alerts(dry_run: bool = False) -> int:
+    """Send a WhatsApp renewal reminder to shop owners 2 days before subscription_end_date."""
+    target_date = (datetime.now(IST).date() + timedelta(days=2)).isoformat()
+    sb = get_supabase_client()
+    stores = (
+        sb.table("stores")
+        .select("*")
+        .eq("is_active", True)
+        .eq("subscription_end_date", target_date)
+        .execute()
+        .data
+        or []
+    )
+    sent = 0
+    for st in stores:
+        if str(st.get("subscription_alert_sent_for") or "")[:10] == target_date:
+            continue
+        owner_phone = st.get("owner_phone_e164")
+        if not owner_phone:
+            continue
+        alert_msg = (
+            f"⏰ LoyalFrost Renewal Alert for {st['name']}: Your subscription ends in 2 days "
+            f"({target_date}). Renew now to keep QR rewards & automated WhatsApp retention active."
+        )
+        if not dry_run:
+            await send_whatsapp_owner_alert(st, owner_phone, alert_msg)
+            sb.table("stores").update({"subscription_alert_sent_for": target_date}).eq("id", st["id"]).execute()
+        sent += 1
+    return sent
 
 
 async def run_daily_retention_job(dry_run: bool = False) -> Dict[str, Any]:
@@ -24,6 +55,7 @@ async def run_daily_retention_job(dry_run: bool = False) -> Dict[str, Any]:
       1. Upcoming Birthdays (today_ist + birthday_advance_days)
       2. Smart Inactivity Comeback (last_visit_at <= now - inactivity_trigger_days)
       3. 48-Hour Expiry Nudge for unredeemed coupons
+      4. 2-Day Owner Subscription Expiry WhatsApp Alerts
     """
     sb = get_supabase_client()
     now_ist = datetime.now(IST)
@@ -46,6 +78,7 @@ async def run_daily_retention_job(dry_run: bool = False) -> Dict[str, Any]:
         "birthdays_sent": 0,
         "inactivity_sent": 0,
         "expiry_nudges_sent": 0,
+        "subscription_alerts_sent": 0,
         "skipped_antispam": 0,
         "details": [],
     }
@@ -57,6 +90,8 @@ async def run_daily_retention_job(dry_run: bool = False) -> Dict[str, Any]:
 
         summary["stores_processed"] += 1
         store_used = get_store_monthly_send_count(store["id"])
+        jackpots_today = get_jackpots_awarded_today(store["id"])
+        daily_jp_limit = int(store.get("daily_jackpot_limit") or 1)
         store_detail = {"store_slug": store["slug"], "birthdays": 0, "inactivity": 0, "expiry": 0}
 
         # 1. UPCOMING BIRTHDAYS
@@ -78,12 +113,19 @@ async def run_daily_retention_job(dry_run: bool = False) -> Dict[str, Any]:
                 summary["skipped_antispam"] += 1
                 continue
 
-            roll = generate_weighted_discount(
-                int(store["min_discount"]),
-                int(store["max_discount"]),
-                int(store["safe_cap"]),
-                float(store["safe_weight"]),
+            roll = roll_weighted_discount(
+                min_discount=int(store["min_discount"]),
+                max_discount=int(store["max_discount"]),
+                safe_cap=int(store["safe_cap"]),
+                safe_weight=float(store["safe_weight"]),
+                discount_mode=store.get("discount_mode") or "weighted_default",
+                custom_reward_slots=store.get("custom_reward_slots"),
+                visit_count=max(2, int(cust.get("visit_count") or 1)),
+                jackpots_awarded_today=jackpots_today,
+                daily_jackpot_limit=daily_jp_limit,
             )
+            if roll.is_jackpot:
+                jackpots_today += 1
             if not dry_run:
                 coupon = create_coupon_record(
                     store_id=store["id"],
@@ -143,12 +185,19 @@ async def run_daily_retention_job(dry_run: bool = False) -> Dict[str, Any]:
             days_absent = max(inactivity_days, (now_utc - last_visit).days)
             hook, next_variant = await generate_personalized_checkin_hook(store, cust, days_absent)
 
-            roll = generate_weighted_discount(
-                int(store["min_discount"]),
-                int(store["max_discount"]),
-                int(store["safe_cap"]),
-                float(store["safe_weight"]),
+            roll = roll_weighted_discount(
+                min_discount=int(store["min_discount"]),
+                max_discount=int(store["max_discount"]),
+                safe_cap=int(store["safe_cap"]),
+                safe_weight=float(store["safe_weight"]),
+                discount_mode=store.get("discount_mode") or "weighted_default",
+                custom_reward_slots=store.get("custom_reward_slots"),
+                visit_count=max(2, int(cust.get("visit_count") or 1)),
+                jackpots_awarded_today=jackpots_today,
+                daily_jackpot_limit=daily_jp_limit,
             )
+            if roll.is_jackpot:
+                jackpots_today += 1
             if not dry_run:
                 coupon = create_coupon_record(
                     store_id=store["id"],
@@ -240,4 +289,5 @@ async def run_daily_retention_job(dry_run: bool = False) -> Dict[str, Any]:
 
         summary["details"].append(store_detail)
 
+    summary["subscription_alerts_sent"] = await run_subscription_renewal_alerts(dry_run=dry_run)
     return summary

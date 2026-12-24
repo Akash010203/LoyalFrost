@@ -1,15 +1,29 @@
 import csv
 import io
+import os
+import secrets
+import tempfile
 from collections import defaultdict
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any, Dict, Literal, Optional
+from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import StreamingResponse
+from openpyxl import Workbook
+from pydantic import BaseModel, Field
 
 from app.core.security import get_owner_store, hash_pin
 from app.core.supabase_client import get_supabase_client
+from app.schemas.coupon import (
+    CashierInviteResponse,
+    CashierPinUpdateRequest,
+    CashierStaffCreateRequest,
+    CashierStaffResponse,
+    CashierStaffUpdateRequest,
+)
 from app.schemas.customer import CustomerCRMItem, CustomerListResponse
 from app.schemas.store import (
     AutomationRulesUpdate,
@@ -17,23 +31,32 @@ from app.schemas.store import (
     StoreSettingsResponse,
     StoreSettingsUpdate,
 )
-from app.services.discount_engine import SimulationStats, simulate_discount_distribution
-from app.services.phone_utils import mask_phone
+from app.services.ai_campaign_service import enhance_owner_message
+from app.services.discount_engine import SimulationStats, simulate_rolls
+from app.services.phone_utils import mask_phone, normalize_indian_phone
 
-router = APIRouter(prefix="/api/v1/dashboard", tags=["Owner Dashboard"])
+router = APIRouter(tags=["Owner Dashboard"])
 IST = ZoneInfo("Asia/Kolkata")
+MEDIA_DIR = Path(tempfile.gettempdir()) / "loyalfrost_media"
+ALLOWED_IMAGE_EXTS = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}
 
 
 def _serialize_store_settings(store: Dict[str, Any]) -> StoreSettingsResponse:
+    slots = store.get("custom_reward_slots")
+    if not isinstance(slots, list):
+        slots = []
     return StoreSettingsResponse(
         id=store["id"],
         slug=store["slug"],
         name=store["name"],
         business_type=store["business_type"],
+        custom_business_type=store.get("custom_business_type"),
         logo_url=store.get("logo_url"),
-        brand_color=store.get("brand_color") or "#0B7CFF",
+        brand_color=store.get("brand_color") or "#0B63F6",
         city=store.get("city"),
         address=store.get("address"),
+        lat=store.get("lat"),
+        lng=store.get("lng"),
         google_review_url=store.get("google_review_url"),
         offer_headline=store["offer_headline"],
         offer_subtext=store["offer_subtext"],
@@ -41,14 +64,27 @@ def _serialize_store_settings(store: Dict[str, Any]) -> StoreSettingsResponse:
         max_discount=int(store["max_discount"]),
         safe_cap=int(store["safe_cap"]),
         safe_weight=float(store["safe_weight"]),
+        discount_mode=store.get("discount_mode") or "weighted_default",
+        custom_reward_slots=slots,
+        daily_jackpot_limit=int(store.get("daily_jackpot_limit") or 1),
+        coupon_expiry_minutes=int(store.get("coupon_expiry_minutes") or 10),
         coupon_validity_days=int(store["coupon_validity_days"]),
         reminder_interval_days=int(store["reminder_interval_days"]),
         birthday_advance_days=int(store["birthday_advance_days"]),
         avg_bill_value_inr=int(store["avg_bill_value_inr"]),
         monthly_message_cap=int(store["monthly_message_cap"]),
+        owner_email=store.get("owner_email"),
+        owner_phone_e164=store.get("owner_phone_e164"),
+        clerk_user_id=store.get("clerk_user_id"),
+        unique_qr_token=store.get("unique_qr_token"),
+        whatsapp_sender_phone=store.get("whatsapp_sender_phone"),
         whatsapp_phone_id=store.get("whatsapp_phone_id"),
+        whatsapp_phone_number_id=store.get("whatsapp_phone_number_id") or store.get("whatsapp_phone_id"),
         whatsapp_waba_id=store.get("whatsapp_waba_id"),
         has_whatsapp_token=bool(store.get("whatsapp_access_token")),
+        capture_mode=store.get("capture_mode") or "qr_scan",
+        is_trial_demo=bool(store.get("is_trial_demo", False)),
+        trial_expires_at=store.get("trial_expires_at"),
         is_demo_mode=bool(store.get("is_demo_mode", True)),
         is_active=bool(store.get("is_active", True)),
         auto_retention_enabled=bool(store.get("auto_retention_enabled", True)),
@@ -58,10 +94,12 @@ def _serialize_store_settings(store: Dict[str, Any]) -> StoreSettingsResponse:
         quiet_hours_start=int(store.get("quiet_hours_start", 21)),
         quiet_hours_end=int(store.get("quiet_hours_end", 9)),
         ai_brand_voice=store.get("ai_brand_voice") or "warm, friendly, concise, local Indian hospitality",
+        subscription_end_date=str(store["subscription_end_date"])[:10] if store.get("subscription_end_date") else None,
         created_at=store.get("created_at"),
     )
 
 
+@router.get("/overview")
 @router.get("/analytics")
 def get_dashboard_analytics(store: Dict[str, Any] = Depends(get_owner_store)) -> Dict[str, Any]:
     """KPIs, repeat revenue INR, Meta spend vs cap, upcoming 7d birthdays, 30d capture series, Safe vs Jackpot split."""
@@ -115,7 +153,6 @@ def get_dashboard_analytics(store: Dict[str, Any] = Depends(get_owner_store)) ->
     meta_spend_inr = round(sum(float(l.get("estimated_cost_inr") or 0) for l in logs_month), 2)
     monthly_sent = sum(1 for l in logs_month if l.get("status") != "failed")
 
-    # Upcoming 7-day birthdays
     next_7_pairs = {(now_ist + timedelta(days=d)).month: set() for d in range(8)}
     for d in range(8):
         dt = now_ist + timedelta(days=d)
@@ -133,14 +170,16 @@ def get_dashboard_analytics(store: Dict[str, Any] = Depends(get_owner_store)) ->
         if c.get("birth_month") in next_7_pairs and c.get("birth_day") in next_7_pairs[c["birth_month"]]
     ][:12]
 
-    # 30-day capture series
     daily_counts: Dict[str, int] = defaultdict(int)
     for c in customers:
         if c.get("created_at", "") >= thirty_days_ago:
             day_key = c["created_at"][:10]
             daily_counts[day_key] += 1
     capture_series = [
-        {"date": (now_utc - timedelta(days=i)).strftime("%Y-%m-%d"), "captures": daily_counts.get((now_utc - timedelta(days=i)).strftime("%Y-%m-%d"), 0)}
+        {
+            "date": (now_utc - timedelta(days=i)).strftime("%Y-%m-%d"),
+            "captures": daily_counts.get((now_utc - timedelta(days=i)).strftime("%Y-%m-%d"), 0),
+        }
         for i in range(29, -1, -1)
     ]
 
@@ -161,8 +200,8 @@ def get_dashboard_analytics(store: Dict[str, Any] = Depends(get_owner_store)) ->
         "discount_distribution": {
             "safe_count": safe_count,
             "jackpot_count": jackpot_count,
-            "safe_pct": round((safe_count / len(pct_coupons)) * 100, 1) if pct_coupons else 85.0,
-            "jackpot_pct": round((jackpot_count / len(pct_coupons)) * 100, 1) if pct_coupons else 15.0,
+            "safe_pct": round((safe_count / len(pct_coupons)) * 100, 1) if pct_coupons else 95.0,
+            "jackpot_pct": round((jackpot_count / len(pct_coupons)) * 100, 1) if pct_coupons else 5.0,
         },
         "upcoming_birthdays": upcoming_birthdays,
         "capture_series_30d": capture_series,
@@ -185,6 +224,12 @@ def update_store_settings(
         pin = data.pop("cashier_pin")
         if pin:
             data["cashier_pin_hash"] = hash_pin(pin)
+    if "whatsapp_phone_number_id" in data:
+        data["whatsapp_phone_id"] = data["whatsapp_phone_number_id"]
+    elif "whatsapp_phone_id" in data:
+        data["whatsapp_phone_number_id"] = data["whatsapp_phone_id"]
+    if "reminder_interval_days" in data and data["reminder_interval_days"] is not None:
+        data["inactivity_trigger_days"] = data["reminder_interval_days"]
     if not data:
         return _serialize_store_settings(store)
 
@@ -214,12 +259,21 @@ def simulate_discount(
     payload: DiscountSimulationRequest,
     store: Dict[str, Any] = Depends(get_owner_store),
 ) -> SimulationStats:
-    return simulate_discount_distribution(
-        min_pct=payload.min_discount,
-        max_pct=payload.max_discount,
+    slots = (
+        [s.model_dump() for s in payload.custom_reward_slots]
+        if payload.custom_reward_slots is not None
+        else store.get("custom_reward_slots")
+    )
+    return simulate_rolls(
+        trials=payload.trials,
+        min_discount=payload.min_discount,
+        max_discount=payload.max_discount,
         safe_cap=payload.safe_cap,
         safe_weight=payload.safe_weight,
-        trials=payload.trials,
+        discount_mode=payload.discount_mode,
+        custom_reward_slots=slots,
+        visit_count=payload.visit_count,
+        daily_jackpot_limit=payload.daily_jackpot_limit,
     )
 
 
@@ -322,6 +376,54 @@ def export_customers_csv(store: Dict[str, Any] = Depends(get_owner_store)) -> St
     )
 
 
+@router.get("/customers/export.xlsx")
+def export_customers_excel(store: Dict[str, Any] = Depends(get_owner_store)):
+    """Download customer visits, loyalty tier & opt-in status as a formatted Excel (.xlsx) sheet."""
+    sb = get_supabase_client()
+    rows = (
+        sb.table("customers")
+        .select("name, phone, birth_month, birth_day, visit_count, last_visit_at, opted_in, created_at")
+        .eq("store_id", store["id"])
+        .order("visit_count", desc=True)
+        .execute()
+        .data
+        or []
+    )
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Customer Visits"
+    ws.append(
+        ["Customer Name", "WhatsApp Number", "Total Visits", "Loyalty Tier", "Birthday", "WhatsApp Opt-In", "Last Visit"]
+    )
+
+    for r in rows:
+        visits = int(r.get("visit_count") or 1)
+        tier = "VIP Jackpot Boost (3+)" if visits >= 3 else ("Repeat Guest (6-10%)" if visits == 2 else "First Visit")
+        bday = f"{r.get('birth_day')}/{r.get('birth_month')}" if r.get("birth_day") and r.get("birth_month") else "-"
+        ws.append(
+            [
+                r.get("name", ""),
+                r.get("phone", ""),
+                visits,
+                tier,
+                bday,
+                "Yes" if r.get("opted_in", True) else "No",
+                str(r.get("last_visit_at") or ""),
+            ]
+        )
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    filename = f"{store['slug']}-customer-visits.xlsx"
+    return StreamingResponse(
+        buf,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
 @router.get("/logs")
 def list_message_logs(
     page: int = Query(default=1, ge=1),
@@ -365,21 +467,6 @@ def list_message_logs(
     }
 
 
-# =========================================================================
-# OWNER CASHIER PIN & AUTHORIZED STAFF ACCESS CONTROLS
-# =========================================================================
-from urllib.parse import quote
-from app.core.security import hash_pin
-from app.schemas.coupon import (
-    CashierInviteResponse,
-    CashierPinUpdateRequest,
-    CashierStaffCreateRequest,
-    CashierStaffResponse,
-    CashierStaffUpdateRequest,
-)
-from app.services.phone_utils import normalize_indian_phone
-
-
 @router.put("/cashier-pin")
 def update_cashier_pin(
     payload: CashierPinUpdateRequest,
@@ -414,8 +501,6 @@ def add_authorized_cashier(
     store: Dict[str, Any] = Depends(get_owner_store),
 ):
     phone_e164 = normalize_indian_phone(payload.phone)
-    if not phone_e164:
-        raise HTTPException(status_code=422, detail="Enter a valid 10-digit Indian mobile number.")
     sb = get_supabase_client()
     resp = (
         sb.table("store_cashiers")
@@ -490,7 +575,7 @@ def get_cashier_invite(
     message_text = (
         f"Hi {staff['name']}, you are authorized as {staff['role']} for {store['name']} on LoyalFrost.\n"
         f"Cashier Screen: {cashier_url}\n"
-        f"Enter the store's active 4-digit PIN (shared securely by the owner) to verify vouchers and calculate bills."
+        f"Enter the store's active Cashier PIN (shared securely by the owner) to verify vouchers and calculate bills."
     )
     digits = staff["phone_e164"].replace("+", "")
     return CashierInviteResponse(
@@ -500,3 +585,83 @@ def get_cashier_invite(
         message_text=message_text,
         whatsapp_url=f"https://wa.me/{digits}?text={quote(message_text)}",
     )
+
+
+@router.get("/subscription-alert")
+def check_subscription_renewal_popup(store: Dict[str, Any] = Depends(get_owner_store)) -> Dict[str, Any]:
+    """
+    Returns show_popup=True ONLY ONCE per calendar day (IST) when subscription ends within 2 days.
+    Opening the dashboard a second time the same day returns show_popup=False.
+    """
+    sub_end_raw = store.get("subscription_end_date")
+    if not sub_end_raw:
+        return {"show_popup": False, "days_remaining": None, "subscription_end_date": None, "message": None}
+
+    today = datetime.now(IST).date()
+    sub_end = date.fromisoformat(str(sub_end_raw)[:10])
+    days_left = (sub_end - today).days
+    last_shown = str(store.get("last_renewal_popup_date") or "")[:10]
+
+    should_show = (days_left <= 2) and (last_shown != today.isoformat())
+    if should_show:
+        sb = get_supabase_client()
+        sb.table("stores").update({"last_renewal_popup_date": today.isoformat()}).eq("id", store["id"]).execute()
+
+    return {
+        "show_popup": should_show,
+        "days_remaining": days_left,
+        "subscription_end_date": sub_end.isoformat(),
+        "message": (
+            f"Your LoyalFrost subscription ends on {sub_end.isoformat()} ({max(0, days_left)} day(s) left). Renew now to keep WhatsApp rewards running."
+            if days_left <= 2
+            else None
+        ),
+    }
+
+
+class EnhanceMessageRequest(BaseModel):
+    raw_message: str = Field(min_length=2, max_length=500)
+    offer_highlight: Optional[str] = None
+    image_url: Optional[str] = None
+
+
+@router.post("/ai/enhance-message")
+async def ai_enhance_manual_message(
+    payload: EnhanceMessageRequest,
+    store: Dict[str, Any] = Depends(get_owner_store),
+) -> Dict[str, Any]:
+    """Enhance a manual owner message into rich, engaging WhatsApp copy with optional image."""
+    return await enhance_owner_message(
+        store_name=store["name"],
+        raw_message=payload.raw_message,
+        offer_highlight=payload.offer_highlight,
+        image_url=payload.image_url,
+        business_type=store.get("custom_business_type") or store.get("business_type") or "local shop",
+        brand_voice=store.get("ai_brand_voice") or "warm, friendly, concise, local Indian hospitality",
+    )
+
+
+@router.post("/media/upload")
+async def upload_campaign_image(
+    request: Request,
+    file: UploadFile = File(...),
+    store: Dict[str, Any] = Depends(get_owner_store),
+) -> Dict[str, Any]:
+    """Upload a promo image (PNG/JPEG/WEBP, max 4 MB) for Meta WhatsApp media header dispatch."""
+    ext = os.path.splitext(file.filename or "")[1].lower()
+    if ext not in ALLOWED_IMAGE_EXTS:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Only PNG, JPG, JPEG, or WEBP promo images are supported.",
+        )
+    content = await file.read()
+    if len(content) > 4 * 1024 * 1024:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail="Image must be under 4 MB for WhatsApp Cloud API delivery.",
+        )
+    MEDIA_DIR.mkdir(parents=True, exist_ok=True)
+    safe_name = f"{store['slug']}-{secrets.token_hex(8)}{ext}"
+    (MEDIA_DIR / safe_name).write_bytes(content)
+    image_url = str(request.url_for("get_uploaded_media", filename=safe_name))
+    return {"image_url": image_url, "filename": safe_name, "content_type": ALLOWED_IMAGE_EXTS[ext]}

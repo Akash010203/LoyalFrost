@@ -5,6 +5,7 @@ from pydantic import BaseModel, Field
 
 class CustomerCaptureRequest(BaseModel):
     store_slug: str = Field(min_length=2, max_length=80)
+    qr_token: Optional[str] = Field(default=None, max_length=64)
     name: str = Field(min_length=2, max_length=100)
     phone: str = Field(min_length=10, max_length=20)
     birth_month: Optional[int] = Field(default=None, ge=1, le=12)
@@ -20,6 +21,10 @@ class CustomerCaptureResponse(BaseModel):
     coupon_code: str
     discount_percent: int
     is_jackpot: bool
+    is_better_luck: bool = False
+    label: Optional[str] = None
+    visit_count: int = 1
+    expiry_minutes: int = 10
     already_claimed: bool
     expires_at: datetime
     whatsapp_status: str

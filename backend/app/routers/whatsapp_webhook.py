@@ -65,7 +65,7 @@ async def receive_meta_webhook(request: Request) -> Dict[str, Any]:
             store_resp = (
                 sb.table("stores")
                 .select("*")
-                .eq("whatsapp_phone_id", phone_number_id)
+                .or_(f"whatsapp_phone_number_id.eq.{phone_number_id},whatsapp_phone_id.eq.{phone_number_id}")
                 .limit(1)
                 .execute()
             )

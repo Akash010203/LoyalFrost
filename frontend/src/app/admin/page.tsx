@@ -1,331 +1,265 @@
 "use client";
-
-import React, { useEffect, useState } from "react";
+import { useEffect, useState } from "react";
+import { useAuth, UserButton } from "@clerk/nextjs";
+import dynamic from "next/dynamic";
+import Image from "next/image";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
-import { Building2, ExternalLink, Plus, Power, ShieldAlert } from "lucide-react";
+import { QrCodeCanvas } from "@/components/QrCodeCanvas";
+import { createAdminStore, getAdminOverview, listAdminStores, updateAdminStore } from "@/lib/apiClient";
 
-import { supabase } from "@/lib/supabaseClient";
-import { apiClient } from "@/lib/apiClient";
-import { FrostedGlassCard } from "@/components/glass/FrostedGlassCard";
-import { CobaltPillButton } from "@/components/glass/CobaltPillButton";
-
-const BUSINESS_TYPES = [
-  "cafe",
-  "restaurant",
-  "optical",
-  "mobile_shop",
-  "salon",
-  "gym",
-  "bakery",
-  "boutique",
-  "clinic",
-  "other",
-];
+const ShopMapPicker = dynamic(() => import("@/components/ShopMapPicker").then((m) => m.ShopMapPicker), { ssr: false });
 
 export default function SuperAdminPage() {
-  const router = useRouter();
-  const [token, setToken] = useState<string | null>(null);
+  const { getToken } = useAuth();
   const [overview, setOverview] = useState<any>(null);
   const [stores, setStores] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [openForm, setOpenForm] = useState(false);
+  const [qrModalStore, setQrModalStore] = useState<any>(null);
+  const [toast, setToast] = useState<string | null>(null);
 
-  // 60-second onboarding modal
-  const [showModal, setShowModal] = useState(false);
   const [name, setName] = useState("");
-  const [slug, setSlug] = useState("");
-  const [businessType, setBusinessType] = useState("cafe");
-  const [city, setCity] = useState("");
-  const [cashierPin, setCashierPin] = useState("1234");
+  const [btype, setBtype] = useState("cafe");
+  const [customType, setCustomType] = useState("");
+  const [days, setDays] = useState(30);
+  const [city, setCity] = useState("Bhopal");
   const [ownerEmail, setOwnerEmail] = useState("");
-  const [creating, setCreating] = useState(false);
-
-  const loadAll = async (tok: string) => {
-    const [ov, st] = await Promise.all([
-      apiClient.adminOverview(tok),
-      apiClient.adminListStores(tok),
-    ]);
-    setOverview(ov);
-    setStores(st.items);
-  };
+  const [ownerPhone, setOwnerPhone] = useState("");
+  const [waSender, setWaSender] = useState("");
+  const [waPhoneId, setWaPhoneId] = useState("");
+  const [captureMode, setCaptureMode] = useState<"qr_scan" | "cashier_manual">("qr_scan");
+  const [subEnd, setSubEnd] = useState("2027-01-24");
+  const [lat, setLat] = useState(23.2599);
+  const [lng, setLng] = useState(77.4126);
 
   useEffect(() => {
-    supabase.auth.getSession().then(async ({ data }) => {
-      const tok = data.session?.access_token;
-      if (!tok) {
-        router.replace("/dashboard/login");
-        return;
-      }
-      setToken(tok);
+    (async () => {
+      const token = await getToken();
+      if (!token) return;
       try {
-        await loadAll(tok);
-      } catch (err: any) {
-        setError(err.message || "Super-admin access required.");
-      } finally {
-        setLoading(false);
+        const [ov, list] = await Promise.all([getAdminOverview(token), listAdminStores(token)]);
+        setOverview(ov);
+        setStores(list.items || []);
+      } catch (e: any) {
+        setToast(e.message || "Admin access requires super-admin Clerk email.");
       }
-    });
-  }, [router]);
+    })();
+  }, [getToken]);
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
+    const token = await getToken();
     if (!token) return;
-    setCreating(true);
     try {
-      await apiClient.adminCreateStore(
-        {
-          name,
-          slug: slug.toLowerCase().replace(/[^a-z0-9-]/g, "-"),
-          business_type: businessType,
-          city: city || null,
-          cashier_pin: cashierPin,
-          owner_email: ownerEmail || null,
-          is_demo_mode: true,
-        },
-        token
-      );
-      setShowModal(false);
+      const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "") || "new-shop";
+      const created = await createAdminStore(token, {
+        name,
+        slug,
+        business_type: btype === "custom" ? "other" : btype,
+        custom_business_type: btype === "custom" ? customType : null,
+        reminder_days: days,
+        city,
+        lat,
+        lng,
+        owner_email: ownerEmail,
+        owner_phone_e164: ownerPhone || null,
+        whatsapp_sender_phone: waSender || null,
+        whatsapp_phone_number_id: waPhoneId || null,
+        capture_mode: captureMode,
+        subscription_end_date: subEnd || null,
+      });
+      setStores((prev) => [created, ...prev]);
+      setOpenForm(false);
       setName("");
-      setSlug("");
-      setCity("");
       setOwnerEmail("");
-      await loadAll(token);
+      setOwnerPhone("");
+      setToast(`Created ${created.name} with unique QR & ${captureMode} mode.`);
     } catch (err: any) {
-      alert(err.message || "Failed to onboard shop.");
-    } finally {
-      setCreating(false);
+      setToast(err.message || "Could not create shop.");
     }
   };
 
-  const toggleActive = async (store: any) => {
+  const toggleMode = async (s: any) => {
+    const token = await getToken();
     if (!token) return;
-    await apiClient.adminUpdateStore(store.id, { is_active: !store.is_active }, token);
-    await loadAll(token);
+    const next = s.capture_mode === "qr_scan" ? "cashier_manual" : "qr_scan";
+    await updateAdminStore(token, s.id, { capture_mode: next });
+    setStores(stores.map((x) => (x.id === s.id ? { ...x, capture_mode: next } : x)));
+    setToast(`${s.name} switched to ${next === "qr_scan" ? "QR Scan ONLY" : "Cashier Manual ONLY"}.`);
   };
 
-  if (loading) {
-    return (
-      <main className="mx-auto flex min-h-dvh max-w-5xl items-center justify-center px-4">
-        <FrostedGlassCard variant="white" className="px-8 py-6 text-sm text-ice-slate">
-          Loading Agency Super-Admin Cockpit...
-        </FrostedGlassCard>
-      </main>
-    );
-  }
+  const toggleActive = async (s: any) => {
+    const token = await getToken();
+    if (!token) return;
+    const next = !s.is_active;
+    await updateAdminStore(token, s.id, { is_active: next });
+    setStores(stores.map((x) => (x.id === s.id ? { ...x, is_active: next } : x)));
+    setToast(`${s.name} is now ${next ? "ACTIVE" : "PAUSED"}.`);
+  };
 
-  if (error) {
-    return (
-      <main className="mx-auto flex min-h-dvh max-w-md items-center justify-center px-4">
-        <FrostedGlassCard variant="white" className="p-8 text-center">
-          <ShieldAlert className="mx-auto h-8 w-8 text-rose-500" />
-          <p className="mt-3 text-sm font-medium text-ice-slate">{error}</p>
-          <Link href="/" className="mt-4 inline-block text-xs font-semibold text-cobalt">
-            ← Return Home
-          </Link>
-        </FrostedGlassCard>
-      </main>
-    );
-  }
+  const toggleDemo = async (s: any) => {
+    const token = await getToken();
+    if (!token) return;
+    const next = !s.is_demo_mode;
+    await updateAdminStore(token, s.id, { is_demo_mode: next });
+    setStores(stores.map((x) => (x.id === s.id ? { ...x, is_demo_mode: next } : x)));
+    setToast(`${s.name} switched to ${next ? "Demo Mode" : "Live Meta WhatsApp"}.`);
+  };
+
+  const updateSubDate = async (s: any, nextDate: string) => {
+    const token = await getToken();
+    if (!token) return;
+    await updateAdminStore(token, s.id, { subscription_end_date: nextDate });
+    setStores(stores.map((x) => (x.id === s.id ? { ...x, subscription_end_date: nextDate } : x)));
+    setToast(`Updated ${s.name} subscription end date to ${nextDate}.`);
+  };
+
+  const origin = typeof window !== "undefined" ? window.location.origin : "https://app.loyalfrost.in";
 
   return (
-    <main className="mx-auto max-w-[1380px] px-4 py-8 sm:px-8">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <p className="text-xs font-semibold uppercase tracking-[0.2em] text-cobalt">
-            Agency Super-Admin Cockpit
-          </p>
-          <h1 className="mt-1 text-3xl font-light text-ice-slate">
-            Multi-Tenant Client Operations
-          </h1>
+    <div className="min-h-screen bg-[#F6F8FB] pb-16">
+      <header className="sticky top-0 z-30 border-b border-[#E2E8F0] bg-white/95 backdrop-blur">
+        <div className="mx-auto flex h-14 max-w-6xl items-center justify-between px-4 sm:px-6">
+          <Link href="/">
+            <Image src="/assets/loyalfrost-logo-full.png" alt="LoyalFrost" width={140} height={32} className="h-7 w-auto" />
+          </Link>
+          <div className="flex items-center gap-3">
+            <span className="rounded-full bg-[#0F172A] px-3 py-1 text-[11px] font-semibold text-white">Super Admin</span>
+            <UserButton />
+          </div>
         </div>
-        <CobaltPillButton onClick={() => setShowModal(true)}>
-          <span className="inline-flex items-center gap-2">
-            <Plus className="h-4 w-4" />
-            60-Second Shop Onboarding
-          </span>
-        </CobaltPillButton>
-      </div>
+      </header>
 
-      {/* Global Metrics */}
-      {overview && (
-        <div className="mt-6 grid grid-cols-1 gap-4 sm:grid-cols-4">
-          <FrostedGlassCard variant="white" className="p-5">
-            <p className="text-xs text-ice-slate/60">Active Shops</p>
-            <p className="mt-2 text-3xl font-light text-ice-slate">
-              {overview.active_stores} / {overview.total_stores}
+      {qrModalStore && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-sm rounded-2xl border border-[#E2E8F0] bg-white p-6 text-center space-y-3 shadow-2xl">
+            <h3 className="text-base font-bold text-[#0F172A]">{qrModalStore.name} — Unique QR</h3>
+            <QrCodeCanvas
+              value={`${origin}/c/${qrModalStore.slug}?qr=${qrModalStore.unique_qr_token || ""}`}
+              downloadName={`${qrModalStore.slug}-unique-qr`}
+            />
+            <p className="font-mono text-[11px] text-[#64748B] break-all">
+              {`${origin}/c/${qrModalStore.slug}?qr=${qrModalStore.unique_qr_token || ""}`}
             </p>
-          </FrostedGlassCard>
-          <FrostedGlassCard variant="white" className="p-5">
-            <p className="text-xs text-ice-slate/60">Total Captured Customers</p>
-            <p className="mt-2 text-3xl font-light text-ice-slate">
-              {overview.total_customers.toLocaleString("en-IN")}
-            </p>
-          </FrostedGlassCard>
-          <FrostedGlassCard variant="clear" className="p-5">
-            <p className="text-xs text-white/80">Monthly WhatsApp Sends</p>
-            <p className="mt-2 text-3xl font-light text-white">
-              {overview.monthly_messages_sent.toLocaleString("en-IN")}
-            </p>
-          </FrostedGlassCard>
-          <FrostedGlassCard variant="clear" className="p-5">
-            <p className="text-xs text-white/80">Est. Agency MRR</p>
-            <p className="mt-2 text-3xl font-light text-white">
-              ₹{overview.estimated_agency_mrr_inr.toLocaleString("en-IN")}
-            </p>
-          </FrostedGlassCard>
-        </div>
-      )}
-
-      {/* Client Table */}
-      <FrostedGlassCard variant="white" className="mt-6 p-6" hoverLift={false}>
-        <h2 className="text-lg font-medium text-ice-slate">Onboarded Client Shops</h2>
-        <div className="mt-4 overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead>
-              <tr className="border-b border-ice-slate/10 text-ice-slate/55">
-                <th className="py-2.5 pr-4">Shop</th>
-                <th className="py-2.5 pr-4">Industry</th>
-                <th className="py-2.5 pr-4">Customers</th>
-                <th className="py-2.5 pr-4">Monthly Quota</th>
-                <th className="py-2.5 pr-4">Quick Links</th>
-                <th className="py-2.5">Kill-Switch</th>
-              </tr>
-            </thead>
-            <tbody>
-              {stores.map((s) => (
-                <tr key={s.id} className="border-b border-ice-slate/5">
-                  <td className="py-3 pr-4">
-                    <p className="font-semibold text-ice-slate">{s.name}</p>
-                    <p className="font-mono text-[11px] text-ice-slate/55">/{s.slug}</p>
-                  </td>
-                  <td className="py-3 pr-4 capitalize">{s.business_type.replace("_", " ")}</td>
-                  <td className="py-3 pr-4 font-semibold text-cobalt">{s.customer_count}</td>
-                  <td className="py-3 pr-4">
-                    {s.messages_this_month} / {s.monthly_message_cap}
-                  </td>
-                  <td className="py-3 pr-4">
-                    <div className="flex gap-2">
-                      <Link
-                        href={`/c/${s.slug}`}
-                        className="inline-flex items-center gap-1 rounded-full bg-ice-top/60 px-2.5 py-1 text-[11px] font-medium text-ice-slate hover:text-cobalt"
-                      >
-                        QR <ExternalLink className="h-3 w-3" />
-                      </Link>
-                      <Link
-                        href={`/redeem/${s.slug}`}
-                        className="inline-flex items-center gap-1 rounded-full bg-ice-top/60 px-2.5 py-1 text-[11px] font-medium text-ice-slate hover:text-cobalt"
-                      >
-                        Cashier <ExternalLink className="h-3 w-3" />
-                      </Link>
-                    </div>
-                  </td>
-                  <td className="py-3">
-                    <button
-                      type="button"
-                      onClick={() => toggleActive(s)}
-                      className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-semibold transition ${
-                        s.is_active
-                          ? "bg-emerald-100 text-emerald-800 hover:bg-rose-100 hover:text-rose-700"
-                          : "bg-rose-100 text-rose-700 hover:bg-emerald-100 hover:text-emerald-800"
-                      }`}
-                    >
-                      <Power className="h-3 w-3" />
-                      {s.is_active ? "Active" : "Paused"}
-                    </button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </FrostedGlassCard>
-
-      {/* 60-Second Onboarding Modal */}
-      {showModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-ice-slate/45 p-4 backdrop-blur-sm">
-          <div className="ice-glass-white w-full max-w-md rounded-[28px] p-6">
-            <div className="flex items-center gap-2 text-base font-semibold text-ice-slate">
-              <Building2 className="h-5 w-5 text-cobalt" />
-              Onboard New Local Shop
-            </div>
-            <form onSubmit={handleCreate} className="mt-4 space-y-3 text-xs">
-              <input
-                required
-                value={name}
-                onChange={(e) => {
-                  setName(e.target.value);
-                  if (!slug) {
-                    setSlug(
-                      e.target.value
-                        .toLowerCase()
-                        .replace(/[^a-z0-9]+/g, "-")
-                        .replace(/(^-|-$)/g, "")
-                    );
-                  }
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  navigator.clipboard?.writeText(`${origin}/c/${qrModalStore.slug}?qr=${qrModalStore.unique_qr_token || ""}`);
+                  setToast("Unique QR link copied!");
                 }}
-                placeholder="Shop Name (e.g., Aroma Coffee Roasters)"
-                className="w-full rounded-xl border border-ice-slate/15 bg-white px-3.5 py-2.5"
-              />
-              <input
-                required
-                value={slug}
-                onChange={(e) => setSlug(e.target.value)}
-                placeholder="URL Slug (e.g., aroma-roasters)"
-                className="w-full rounded-xl border border-ice-slate/15 bg-white px-3.5 py-2.5 font-mono"
-              />
-              <div className="grid grid-cols-2 gap-3">
-                <select
-                  value={businessType}
-                  onChange={(e) => setBusinessType(e.target.value)}
-                  className="rounded-xl border border-ice-slate/15 bg-white px-3 py-2.5"
-                >
-                  {BUSINESS_TYPES.map((bt) => (
-                    <option key={bt} value={bt}>
-                      {bt.replace("_", " ")}
-                    </option>
-                  ))}
-                </select>
-                <input
-                  value={city}
-                  onChange={(e) => setCity(e.target.value)}
-                  placeholder="City"
-                  className="rounded-xl border border-ice-slate/15 bg-white px-3.5 py-2.5"
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <input
-                  required
-                  pattern="\d{4,6}"
-                  value={cashierPin}
-                  onChange={(e) => setCashierPin(e.target.value)}
-                  placeholder="Cashier PIN (1234)"
-                  className="rounded-xl border border-ice-slate/15 bg-white px-3.5 py-2.5"
-                />
-                <input
-                  type="email"
-                  value={ownerEmail}
-                  onChange={(e) => setOwnerEmail(e.target.value)}
-                  placeholder="Owner Email (optional invite)"
-                  className="rounded-xl border border-ice-slate/15 bg-white px-3.5 py-2.5"
-                />
-              </div>
-              <div className="flex justify-end gap-2 pt-3">
-                <button
-                  type="button"
-                  onClick={() => setShowModal(false)}
-                  className="rounded-full border border-ice-slate/15 bg-white px-4 py-2 font-medium text-ice-slate"
-                >
-                  Cancel
-                </button>
-                <CobaltPillButton type="submit" disabled={creating}>
-                  {creating ? "Creating..." : "Create Shop"}
-                </CobaltPillButton>
-              </div>
-            </form>
+                className="h-10 flex-1 rounded-xl border border-[#E2E8F0] text-xs font-semibold"
+              >
+                Copy Link
+              </button>
+              <button type="button" onClick={() => setQrModalStore(null)} className="h-10 flex-1 rounded-xl bg-[#0F172A] text-xs font-semibold text-white">Close</button>
+            </div>
           </div>
         </div>
       )}
-    </main>
+
+      <main className="mx-auto max-w-6xl space-y-5 px-4 py-6 sm:px-6">
+        {toast && <div className="rounded-xl border border-[#BFDBFE] bg-[#EFF6FF] px-4 py-3 text-xs font-semibold text-[#0B63F6]">{toast}</div>}
+
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h1 className="text-2xl font-bold text-[#0F172A]">Agency Super-Admin</h1>
+            <p className="text-xs text-[#475569]">Onboard shops, assign unique QR &amp; WhatsApp sender, toggle mutually exclusive capture modes, kill-switches, and subscriptions.</p>
+          </div>
+          <button type="button" onClick={() => setOpenForm(!openForm)} className="rounded-xl bg-[#0B63F6] px-4 py-2.5 text-xs font-semibold text-white">
+            {openForm ? "Close Form" : "+ Onboard Shop"}
+          </button>
+        </div>
+
+        {openForm && (
+          <form onSubmit={handleCreate} className="lf-card rounded-2xl p-5 space-y-4 text-xs">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <input required value={name} onChange={(e) => setName(e.target.value)} placeholder="Shop Name" className="h-11 rounded-xl border border-[#E2E8F0] px-3.5 text-sm" />
+              <select value={btype} onChange={(e) => setBtype(e.target.value)} className="h-11 rounded-xl border border-[#E2E8F0] px-3 text-sm">
+                <option value="cafe">Cafe</option>
+                <option value="restaurant">Restaurant</option>
+                <option value="salon">Salon</option>
+                <option value="optical">Optical</option>
+                <option value="mobile_shop">Mobile Shop</option>
+                <option value="gym">Gym</option>
+                <option value="bakery">Bakery</option>
+                <option value="clinic">Clinic</option>
+                <option value="boutique">Boutique</option>
+                <option value="custom">Other (Type Manually)</option>
+              </select>
+              <input type="number" min={1} max={365} required value={days} onChange={(e) => setDays(Number(e.target.value))} placeholder="Comeback Days (1-365)" className="h-11 rounded-xl border border-[#E2E8F0] px-3.5 text-sm" />
+              <input value={city} onChange={(e) => setCity(e.target.value)} placeholder="City" className="h-11 rounded-xl border border-[#E2E8F0] px-3.5 text-sm" />
+            </div>
+            {btype === "custom" && (
+              <input required value={customType} onChange={(e) => setCustomType(e.target.value)} placeholder="Type custom shop category (e.g., Pet Store)" className="h-11 w-full max-w-md rounded-xl border border-[#BFDBFE] bg-[#EFF6FF]/40 px-3.5 text-sm" />
+            )}
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+              <input type="email" required value={ownerEmail} onChange={(e) => setOwnerEmail(e.target.value)} placeholder="Owner Email (Clerk 1-Email)" className="h-11 rounded-xl border border-[#E2E8F0] px-3.5 text-sm" />
+              <input value={ownerPhone} onChange={(e) => setOwnerPhone(e.target.value)} placeholder="Owner WhatsApp (+91...)" className="h-11 rounded-xl border border-[#E2E8F0] px-3.5 text-sm" />
+              <input value={waSender} onChange={(e) => setWaSender(e.target.value)} placeholder="Shop WA Sender (+91...)" className="h-11 rounded-xl border border-[#E2E8F0] px-3.5 text-sm" />
+              <select value={captureMode} onChange={(e) => setCaptureMode(e.target.value as any)} className="h-11 rounded-xl border border-[#E2E8F0] px-3 text-sm">
+                <option value="qr_scan">QR Scan ONLY</option>
+                <option value="cashier_manual">Cashier Manual ONLY</option>
+              </select>
+              <input type="date" value={subEnd} onChange={(e) => setSubEnd(e.target.value)} className="h-11 rounded-xl border border-[#E2E8F0] px-3 text-sm" />
+            </div>
+            <input value={waPhoneId} onChange={(e) => setWaPhoneId(e.target.value)} placeholder="Optional Meta Phone Number ID" className="h-11 w-full max-w-md rounded-xl border border-[#E2E8F0] px-3.5 text-sm" />
+            <ShopMapPicker lat={lat} lng={lng} onChange={(la, ln, c) => { setLat(la); setLng(ln); if (c) setCity(c); }} />
+            <button type="submit" className="h-11 rounded-xl bg-[#0F172A] px-6 font-semibold text-white">Create Shop</button>
+          </form>
+        )}
+
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <div className="lf-card rounded-2xl p-5"><p className="text-xs text-[#475569]">Active Shops</p><p className="mt-2 text-3xl font-bold">{overview?.active_stores ?? stores.length}</p></div>
+          <div className="lf-card rounded-2xl p-5"><p className="text-xs text-[#475569]">Total Customers</p><p className="mt-2 text-3xl font-bold">{overview?.total_customers ?? 0}</p></div>
+          <div className="lf-card rounded-2xl p-5"><p className="text-xs text-[#475569]">Monthly Sends</p><p className="mt-2 text-3xl font-bold">{overview?.monthly_messages_sent ?? 0}</p></div>
+          <div className="lf-card rounded-2xl p-5"><p className="text-xs text-[#475569]">Est. Agency MRR</p><p className="mt-2 text-3xl font-bold text-[#0B63F6]">₹{(overview?.estimated_agency_mrr_inr ?? 0).toLocaleString("en-IN")}</p></div>
+        </div>
+
+        <div className="lf-card rounded-2xl p-5">
+          <h2 className="text-base font-bold">Client Shops</h2>
+          <div className="mt-4 space-y-2.5">
+            {stores.map((s) => (
+              <div key={s.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E2E8F0] bg-[#F6F8FB] p-4 text-xs">
+                <div className="space-y-1">
+                  <p className="font-bold text-[#0F172A]">
+                    {s.name} <span className="font-mono text-[11px] text-[#64748B]">/{s.slug}</span>
+                    {s.is_trial_demo && <span className="ml-2 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] text-amber-800">1-Day Trial</span>}
+                  </p>
+                  <p className="text-[#475569]">
+                    {s.custom_business_type || s.business_type} · {s.reminder_days || 30}d cycle · {s.customer_count ?? 0} customers
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2 text-[11px] text-[#64748B]">
+                    <span>Owner: {s.owner_email || "—"}</span>
+                    <span>· Sub End:</span>
+                    <input
+                      type="date"
+                      value={s.subscription_end_date || ""}
+                      onChange={(e) => updateSubDate(s, e.target.value)}
+                      className="rounded border border-[#E2E8F0] bg-white px-1.5 py-0.5 text-[11px]"
+                    />
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button type="button" onClick={() => toggleActive(s)} className={`rounded-lg px-3 py-1.5 font-semibold ${s.is_active ? "bg-emerald-600 text-white" : "bg-rose-600 text-white"}`}>
+                    {s.is_active ? "Active" : "Paused"}
+                  </button>
+                  <button type="button" onClick={() => toggleDemo(s)} className="rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 font-semibold">
+                    {s.is_demo_mode ? "Demo" : "Live WA"}
+                  </button>
+                  <button type="button" onClick={() => toggleMode(s)} className="rounded-lg border border-[#BFDBFE] bg-[#EFF6FF] px-3 py-1.5 font-semibold text-[#0B63F6]">
+                    {s.capture_mode === "cashier_manual" ? "Mode: Cashier" : "Mode: QR"}
+                  </button>
+                  <button type="button" onClick={() => setQrModalStore(s)} className="rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 font-semibold">
+                    Share QR
+                  </button>
+                  <Link href={`/c/${s.slug}?qr=${s.unique_qr_token || ""}`} className="rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 font-semibold">Open QR</Link>
+                  <Link href={`/redeem/${s.slug}`} className="rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 font-semibold">Cashier</Link>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      </main>
+    </div>
   );
 }

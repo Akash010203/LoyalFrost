@@ -1,15 +1,27 @@
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional
+import uuid
 
 import bcrypt
+import httpx
+import jwt as pyjwt
 from fastapi import Depends, Header, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from jose import JWTError, jwt
+from jose import JWTError, jwt as jose_jwt
 
 from app.core.config import get_settings
 from app.core.supabase_client import get_supabase_client
 
 bearer_scheme = HTTPBearer(auto_error=False)
+
+_jwks_clients: Dict[str, pyjwt.PyJWKClient] = {}
+_clerk_email_cache: Dict[str, Dict[str, Any]] = {}
+
+
+def _get_jwks_client(jwks_url: str) -> pyjwt.PyJWKClient:
+    if jwks_url not in _jwks_clients:
+        _jwks_clients[jwks_url] = pyjwt.PyJWKClient(jwks_url, cache_keys=True)
+    return _jwks_clients[jwks_url]
 
 
 def hash_pin(pin: str) -> str:
@@ -40,13 +52,13 @@ def create_cashier_token(store_id: str, slug: str) -> str:
         "iat": int(now.timestamp()),
         "exp": int((now + timedelta(hours=8)).timestamp()),
     }
-    return jwt.encode(payload, settings.cashier_jwt_secret, algorithm="HS256")
+    return jose_jwt.encode(payload, settings.cashier_jwt_secret, algorithm="HS256")
 
 
 def verify_cashier_token(token: str, expected_slug: str) -> Dict[str, Any]:
     settings = get_settings()
     try:
-        payload = jwt.decode(token, settings.cashier_jwt_secret, algorithms=["HS256"])
+        payload = jose_jwt.decode(token, settings.cashier_jwt_secret, algorithms=["HS256"])
     except JWTError as exc:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -61,19 +73,101 @@ def verify_cashier_token(token: str, expected_slug: str) -> Dict[str, Any]:
     return payload
 
 
-def decode_supabase_jwt(token: str) -> Dict[str, Any]:
-    """Verify a Supabase Auth access token using SUPABASE_JWT_SECRET."""
+def _lookup_clerk_user_email(user_id: str) -> Optional[str]:
+    """Fetch primary email from Clerk Backend API when Clerk JWT omits email claim."""
+    cached = _clerk_email_cache.get(user_id)
+    if cached and cached["expires_at"] > datetime.now(timezone.utc):
+        return cached["email"]
+
     settings = get_settings()
+    if not settings.clerk_secret_key:
+        return None
     try:
-        payload = jwt.decode(
+        resp = httpx.get(
+            f"https://api.clerk.com/v1/users/{user_id}",
+            headers={"Authorization": f"Bearer {settings.clerk_secret_key}"},
+            timeout=6.0,
+        )
+        if resp.status_code != 200:
+            return None
+        data = resp.json()
+        primary_id = data.get("primary_email_address_id")
+        emails = data.get("email_addresses") or []
+        email = None
+        for item in emails:
+            if item.get("id") == primary_id and item.get("email_address"):
+                email = item["email_address"].strip().lower()
+                break
+        if not email and emails:
+            email = (emails[0].get("email_address") or "").strip().lower() or None
+        if email:
+            _clerk_email_cache[user_id] = {
+                "email": email,
+                "expires_at": datetime.now(timezone.utc) + timedelta(minutes=15),
+            }
+        return email
+    except Exception:
+        return None
+
+
+def decode_auth_jwt(token: str) -> Dict[str, Any]:
+    """
+    Verify an incoming Bearer JWT:
+    1. Primary: Clerk RS256 JWKS verification (via CLERK_JWKS_URL or CLERK_ISSUER)
+    2. Fallback: Supabase HS256 / Supabase Auth lookup when Clerk JWKS is not configured
+    """
+    settings = get_settings()
+    jwks_url = settings.effective_clerk_jwks_url
+
+    if jwks_url:
+        try:
+            jwks_client = _get_jwks_client(jwks_url)
+            signing_key = jwks_client.get_signing_key_from_jwt(token)
+            decode_kwargs: Dict[str, Any] = {
+                "algorithms": ["RS256"],
+                "options": {"verify_aud": False},
+            }
+            if settings.clerk_issuer.strip():
+                decode_kwargs["issuer"] = settings.clerk_issuer.strip().rstrip("/")
+            payload = pyjwt.decode(token, signing_key.key, **decode_kwargs)
+            return payload
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid or expired Clerk authentication token.",
+            ) from exc
+
+    # Fallback when Clerk JWKS isn't configured in local dev / tests
+    try:
+        unverified_header = pyjwt.get_unverified_header(token)
+        alg = unverified_header.get("alg", "")
+        if alg == "RS256":
+            unverified_claims = pyjwt.decode(token, options={"verify_signature": False})
+            iss = str(unverified_claims.get("iss") or "").rstrip("/")
+            if iss.startswith("https://") and "clerk" in iss:
+                jwks_client = _get_jwks_client(f"{iss}/.well-known/jwks.json")
+                signing_key = jwks_client.get_signing_key_from_jwt(token)
+                return pyjwt.decode(
+                    token,
+                    signing_key.key,
+                    algorithms=["RS256"],
+                    issuer=iss,
+                    options={"verify_aud": False},
+                )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired Clerk authentication token.",
+        ) from exc
+
+    try:
+        return jose_jwt.decode(
             token,
             settings.supabase_jwt_secret,
             algorithms=["HS256"],
             options={"verify_aud": False},
         )
-        return payload
     except JWTError:
-        # Fallback to Supabase Auth user lookup when ES256/JWKS tokens are used
         try:
             sb = get_supabase_client()
             user_resp = sb.auth.get_user(token)
@@ -99,36 +193,106 @@ def get_current_user(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Authorization bearer token is required.",
         )
-    payload = decode_supabase_jwt(credentials.credentials)
+    payload = decode_auth_jwt(credentials.credentials)
     user_id = payload.get("sub")
     if not user_id:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Token missing user subject.",
         )
-    return {"user_id": user_id, "email": payload.get("email"), "claims": payload}
+    email = payload.get("email") or payload.get("primary_email")
+    if not email and str(user_id).startswith("user_"):
+        email = _lookup_clerk_user_email(str(user_id))
+    return {
+        "user_id": str(user_id),
+        "email": str(email).strip().lower() if email else None,
+        "claims": payload,
+    }
+
+
+def _is_super_admin(user: Dict[str, Any]) -> bool:
+    settings = get_settings()
+    email = (user.get("email") or "").strip().lower()
+    if email and email in settings.super_admin_email_set:
+        return True
+
+    claims = user.get("claims") or {}
+    meta = claims.get("public_metadata") or claims.get("metadata") or {}
+    if isinstance(meta, dict) and meta.get("role") == "super_admin":
+        return True
+
+    # Legacy Supabase admin_users table check (only if user_id is a valid UUID)
+    try:
+        uuid.UUID(user["user_id"])
+    except ValueError:
+        return False
+
+    sb = get_supabase_client()
+    resp = (
+        sb.table("admin_users")
+        .select("user_id, role")
+        .eq("user_id", user["user_id"])
+        .limit(1)
+        .execute()
+    )
+    return bool(resp.data)
 
 
 def get_owner_store(
     user: Dict[str, Any] = Depends(get_current_user),
     x_store_id: Optional[str] = Header(default=None, alias="X-Store-Id"),
 ) -> Dict[str, Any]:
-    """Resolve the authenticated owner's active store (or demo store for super admins)."""
+    """
+    Resolve the Clerk-authenticated owner's single bound store:
+    1. Match stores.clerk_user_id == sub
+    2. Fallback: match unique stores.owner_email == email and auto-bind clerk_user_id
+    3. Legacy fallback: match stores.owner_user_id (if valid UUID)
+    4. Super-admin inspection override via X-Store-Id
+    """
     sb = get_supabase_client()
     user_id = user["user_id"]
+    email = user.get("email")
 
-    query = sb.table("stores").select("*").eq("owner_user_id", user_id)
-    if x_store_id:
-        query = query.eq("id", x_store_id)
-    resp = query.order("created_at", desc=False).limit(1).execute()
+    # 1. Bound Clerk user ID
+    resp = sb.table("stores").select("*").eq("clerk_user_id", user_id).limit(1).execute()
     if resp.data:
-        return resp.data[0]
+        store = resp.data[0]
+        if x_store_id and store["id"] != x_store_id and _is_super_admin(user):
+            override = sb.table("stores").select("*").eq("id", x_store_id).limit(1).execute()
+            if override.data:
+                return override.data[0]
+        return store
 
-    # Super admins can inspect a store by X-Store-Id or fallback to first store
-    admin_check = (
-        sb.table("admin_users").select("user_id, role").eq("user_id", user_id).limit(1).execute()
-    )
-    if admin_check.data:
+    # 2. Match 1 unique owner_email lead and permanently bind clerk_user_id
+    if email:
+        by_email = sb.table("stores").select("*").eq("owner_email", email).limit(1).execute()
+        if by_email.data:
+            store = by_email.data[0]
+            if not store.get("clerk_user_id"):
+                updated = (
+                    sb.table("stores")
+                    .update({"clerk_user_id": user_id})
+                    .eq("id", store["id"])
+                    .execute()
+                )
+                if updated.data:
+                    store = updated.data[0]
+            return store
+
+    # 3. Legacy Supabase UUID owner_user_id fallback
+    try:
+        uuid.UUID(user_id)
+        q = sb.table("stores").select("*").eq("owner_user_id", user_id)
+        if x_store_id:
+            q = q.eq("id", x_store_id)
+        legacy = q.order("created_at", desc=False).limit(1).execute()
+        if legacy.data:
+            return legacy.data[0]
+    except ValueError:
+        pass
+
+    # 4. Super-admin fallback
+    if _is_super_admin(user):
         admin_query = sb.table("stores").select("*")
         if x_store_id:
             admin_query = admin_query.eq("id", x_store_id)
@@ -138,26 +302,18 @@ def get_owner_store(
 
     raise HTTPException(
         status_code=status.HTTP_404_NOT_FOUND,
-        detail="No store associated with this account. Ask your agency admin to onboard your shop.",
+        detail="No store associated with this Clerk email. Start a 1-day demo or ask your agency admin to onboard your shop.",
     )
 
 
 def require_super_admin(user: Dict[str, Any] = Depends(get_current_user)) -> Dict[str, Any]:
-    """Guard for agency super-admin endpoints."""
-    sb = get_supabase_client()
-    resp = (
-        sb.table("admin_users")
-        .select("user_id, role")
-        .eq("user_id", user["user_id"])
-        .limit(1)
-        .execute()
-    )
-    if not resp.data:
+    """Guard for agency super-admin endpoints via SUPER_ADMIN_EMAILS or admin_users role."""
+    if not _is_super_admin(user):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Super-admin privileges required.",
+            detail="Super-admin privileges required. Add your Clerk email to SUPER_ADMIN_EMAILS.",
         )
-    return {**user, "admin_role": resp.data[0]["role"]}
+    return {**user, "admin_role": "super_admin"}
 
 
 def verify_cron_secret(

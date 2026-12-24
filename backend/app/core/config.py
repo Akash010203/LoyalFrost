@@ -1,5 +1,5 @@
 from functools import lru_cache
-from typing import List
+from typing import List, Set
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -19,6 +19,11 @@ class Settings(BaseSettings):
     supabase_service_role_key: str = "placeholder-service-role-key"
     supabase_jwt_secret: str = "placeholder-supabase-jwt-secret"
 
+    clerk_jwks_url: str = ""
+    clerk_issuer: str = ""
+    clerk_secret_key: str = ""
+    super_admin_emails: str = ""
+
     cashier_jwt_secret: str = "dev-cashier-secret-change-in-prod"
     cron_secret: str = "dev-cron-secret-change-in-prod"
 
@@ -37,6 +42,22 @@ class Settings(BaseSettings):
         if self.frontend_origin and self.frontend_origin not in origins:
             origins.append(self.frontend_origin)
         return origins
+
+    @property
+    def effective_clerk_jwks_url(self) -> str:
+        if self.clerk_jwks_url.strip():
+            return self.clerk_jwks_url.strip()
+        if self.clerk_issuer.strip():
+            return f"{self.clerk_issuer.strip().rstrip('/')}/.well-known/jwks.json"
+        return ""
+
+    @property
+    def super_admin_email_set(self) -> Set[str]:
+        return {
+            e.strip().lower()
+            for e in self.super_admin_emails.split(",")
+            if e.strip()
+        }
 
 
 @lru_cache

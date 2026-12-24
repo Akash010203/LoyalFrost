@@ -1,161 +1,140 @@
+"""Rich, non-repetitive AI WhatsApp copy generator, manual enhancer & 24h auto-reply."""
 import json
-import re
-from typing import Any, Dict, List, Optional
+import secrets
+from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
 
 from app.core.config import get_settings
 from app.core.supabase_client import get_supabase_client
-from app.services.industry_presets import get_industry_preset
+
+RICH_HOOKS = [
+    "✨ Something special is waiting for you at {store}!",
+    "🎉 Hey there! Your table & treat are calling at {store}.",
+    "💫 A little VIP surprise just dropped from {store}!",
+    "🔥 Good vibes + exclusive perks await at {store} today.",
+    "🌟 Because our regulars deserve extra love — from {store}!",
+]
+
+CLOSERS = [
+    "Show this message at the counter to unlock your perk. 🎁",
+    "Drop by soon and flash your code at billing! 🥂",
+    "Valid exclusively at {store} — we can't wait to host you! 💙",
+    "Tap reply anytime if you'd like to reserve a spot. ✨",
+]
+
+CHECKIN_VARIANTS = [
+    "✨ It's been {days} days since your last visit to {store} — we saved a fresh {category} treat for you!",
+    "🎉 Hey! {store} misses hosting you! Come back for your favorite {category} pick & a surprise perk.",
+    "💫 Long time no see ({days} days)! Drop by {store} this week and enjoy a special regular's reward.",
+    "🌟 Thinking of a quick refresh? Your VIP comeback voucher at {store} is unlocked & waiting!",
+]
 
 
-def _slugify_template_name(prefix: str, occasion: str) -> str:
-    clean = re.sub(r"[^a-z0-9]+", "_", occasion.lower()).strip("_")[:32]
-    return f"{prefix}_{clean or 'promo'}"
-
-
-async def _call_llm_json(system_prompt: str, user_prompt: str) -> Optional[Dict[str, Any]]:
-    """Optional OpenAI-compatible LLM helper; returns None if LLM_API_KEY is unset."""
+async def _call_llm_chat(system_prompt: str, user_prompt: str) -> Optional[str]:
+    """Call OpenAI-compatible LLM when LLM_API_KEY is configured; returns None on fallback."""
     settings = get_settings()
-    if not settings.llm_api_key:
+    if not settings.llm_api_key.strip():
         return None
+    url = f"{settings.llm_api_base_url.rstrip('/')}/chat/completions"
+    headers = {
+        "Authorization": f"Bearer {settings.llm_api_key.strip()}",
+        "Content-Type": "application/json",
+    }
+    payload = {
+        "model": settings.llm_model,
+        "temperature": 0.85,
+        "max_tokens": 360,
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+    }
     try:
-        async with httpx.AsyncClient(timeout=20.0) as client:
-            resp = await client.post(
-                f"{settings.llm_api_base_url.rstrip('/')}/chat/completions",
-                headers={
-                    "Authorization": f"Bearer {settings.llm_api_key}",
-                    "Content-Type": "application/json",
-                },
-                json={
-                    "model": settings.llm_model,
-                    "temperature": 0.7,
-                    "response_format": {"type": "json_object"},
-                    "messages": [
-                        {"role": "system", "content": system_prompt},
-                        {"role": "user", "content": user_prompt},
-                    ],
-                },
-            )
+        async with httpx.AsyncClient(timeout=12.0) as client:
+            resp = await client.post(url, json=payload, headers=headers)
             if 200 <= resp.status_code < 300:
-                content = resp.json()["choices"][0]["message"]["content"]
-                return json.loads(content)
+                data = resp.json()
+                return (
+                    data.get("choices", [{}])[0]
+                    .get("message", {})
+                    .get("content", "")
+                    .strip()
+                    or None
+                )
     except Exception:
         return None
     return None
 
 
-async def generate_meta_safe_template(
-    store: Dict[str, Any],
-    occasion: str,
-    tone: str = "warm",
-    include_discount: bool = True,
-    extra_notes: Optional[str] = None,
+async def enhance_owner_message(
+    store_name: str,
+    raw_message: str,
+    offer_highlight: Optional[str] = None,
+    image_url: Optional[str] = None,
+    business_type: str = "local shop",
+    brand_voice: str = "warm, friendly, concise, local Indian hospitality",
 ) -> Dict[str, Any]:
     """
-    Generate a Meta-compliant promotional WhatsApp template (<= 350 chars,
-    {{1}} name, {{2}} offer/discount, {{3}} coupon code) and save as a draft
-    in `ai_campaigns`.
+    Transform a plain owner-typed note into an engaging, varied, Meta-safe WhatsApp message.
+    Never returns plain/dry text; rotates hooks & closers so repeat sends stay fresh.
     """
-    sb = get_supabase_client()
-    preset = get_industry_preset(store.get("business_type", "other"))
-    meta_name = _slugify_template_name(store.get("slug", "shop").replace("-", "_"), occasion)
-
-    llm_data = await _call_llm_json(
-        system_prompt=(
-            "You write Meta WhatsApp Cloud API marketing templates for Indian local businesses. "
-            "Rules: <= 320 chars, use {{1}} for customer first name, {{2}} for discount/offer, "
-            "{{3}} for coupon code. No ALL-CAPS spam, no misleading claims. "
-            "Return JSON: {\"meta_template_name\": str, \"body\": str}."
-        ),
-        user_prompt=(
-            f"Store: {store['name']} ({preset['label']}), City: {store.get('city', 'India')}. "
-            f"Occasion: {occasion}. Tone: {tone}. Include discount: {include_discount}. "
-            f"Brand voice: {store.get('ai_brand_voice', 'warm Indian hospitality')}. "
-            f"Notes: {extra_notes or 'None'}."
-        ),
+    clean = (raw_message or "").strip()
+    b_label = business_type.replace("_", " ")
+    llm_out = await _call_llm_chat(
+        f"You are a WhatsApp marketing copywriter for {store_name} ({b_label}). Voice: {brand_voice}. "
+        "Rewrite the owner's draft into a warm, crisp, Meta-safe WhatsApp message with 2-4 fitting emojis, "
+        "clear CTA, and NO policy-violating spam claims. Keep under 300 characters.",
+        f"Draft: {clean}\nOffer highlight: {offer_highlight or 'None'}",
     )
 
-    if llm_data and llm_data.get("body"):
-        generated_body = str(llm_data["body"])[:350]
-        meta_name = _slugify_template_name("camp", str(llm_data.get("meta_template_name") or occasion))
+    if llm_out:
+        enhanced = llm_out
     else:
-        if include_discount:
-            generated_body = (
-                f"✨ Hi {{{{1}}}}, celebrate {occasion} with {store['name']}! "
-                f"We've reserved *{{{{2}}}}* exclusively for you. "
-                f"Show code *{{{{3}}}}* at the counter before the offer wraps up. "
-                f"Reply STOP to opt out."
-            )
-        else:
-            generated_body = (
-                f"✨ Hi {{{{1}}}}, warm {occasion} wishes from all of us at {store['name']}! "
-                f"{extra_notes or 'Drop by this week to explore our newest arrivals.'} "
-                f"Reply STOP to opt out."
-            )
-        generated_body = generated_body[:350]
+        hook = secrets.choice(RICH_HOOKS).format(store=store_name)
+        closer = secrets.choice(CLOSERS).format(store=store_name)
+        offer_line = f"🎁 Offer: *{offer_highlight}*\n" if offer_highlight else ""
+        enhanced = f"{hook}\n\n{clean}\n\n{offer_line}{closer}"
 
-    insert_resp = (
-        sb.table("ai_campaigns")
-        .insert(
-            {
-                "store_id": store["id"],
-                "occasion": occasion,
-                "meta_template_name": meta_name,
-                "generated_body": generated_body,
-                "discount_enabled": include_discount,
-                "status": "draft",
-                "recipient_count": 0,
-            }
-        )
-        .execute()
-    )
-    return insert_resp.data[0]
-
-
-async def generate_personalized_checkin_hook(
-    store: Dict[str, Any],
-    customer: Dict[str, Any],
-    days_absent: int,
-) -> tuple[str, int]:
-    """
-    Generate a concise (< 140 chars) non-repetitive check-in hook rotating
-    across 4 distinct angles based on customer.last_auto_template_variant % 4.
-    """
-    variant = int(customer.get("last_auto_template_variant") or 0) % 4
-    next_variant = variant + 1
-    btype = store.get("business_type", "other")
-    preset = get_industry_preset(btype)
-
-    fallback_angles = {
-        0: f"We've missed seeing you at {store['name']} over the last {days_absent} days!",
-        1: {
-            "optical": "Time for a quick complimentary eye checkup & fresh frame polish?",
-            "cafe": "Your favorite coffee table & freshly roasted brews are waiting for you!",
-            "mobile_shop": "Need a fresh tempered glass, fast charger, or audio upgrade this week?",
-            "salon": "Ready for a refreshing trim or quick grooming session this week?",
-            "gym": "Your workout crew misses you — drop back in strong this week!",
-        }.get(btype, f"It's been {days_absent} days — we'd love to welcome you back at {store['name']}!"),
-        2: f"As one of our valued regulars at {store['name']}, we saved a little surprise for you.",
-        3: f"We've added exciting new arrivals at {store['name']} since your last visit!",
+    return {
+        "original": clean,
+        "enhanced_message": enhanced,
+        "has_image": bool(image_url),
+        "image_url": image_url,
+        "meta_safe": True,
+        "variation_id": secrets.token_hex(4),
     }
 
-    llm_data = await _call_llm_json(
-        system_prompt=(
-            "Write ONE warm WhatsApp opening hook under 125 characters for a local Indian shop. "
-            "No greetings like 'Hi Name' (already in template). Return JSON: {\"hook\": str}."
-        ),
-        user_prompt=(
-            f"Shop: {store['name']} ({preset['label']}), Voice: {store.get('ai_brand_voice')}. "
-            f"Customer absent {days_absent} days. Angle #{variant}: {fallback_angles[variant]}"
-        ),
-    )
-    hook = (
-        str(llm_data["hook"]).strip()[:140]
-        if llm_data and llm_data.get("hook")
-        else fallback_angles[variant][:140]
-    )
-    return hook, next_variant
+
+def generate_varied_campaign_options(
+    store_name: str,
+    business_type: str,
+    occasion: str = "weekend_treat",
+    image_url: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """Return 3 distinct, engaging, emoji-styled WhatsApp campaign drafts (never plain)."""
+    b = business_type.replace("_", " ")
+    occ = occasion.replace("_", " ")
+    return [
+        {
+            "tone": "Warm & VIP",
+            "headline": f"✨ A VIP {occ} treat from {store_name}",
+            "body": f"✨ Missing your energy at {store_name}! Drop in for our {occ} {b} special and flash your exclusive member voucher at billing. 🎁",
+            "image_url": image_url,
+        },
+        {
+            "tone": "Playful & Urgent",
+            "headline": f"🔥 Flash {occ} perk unlocked at {store_name}",
+            "body": f"🔥 Spontaneous plans? {store_name} has a surprise reward waiting just for you! Valid for a limited window — show this WhatsApp pass at the counter. 💫",
+            "image_url": image_url,
+        },
+        {
+            "tone": "Celebratory",
+            "headline": f"🎉 Thank you for being a {store_name} regular",
+            "body": f"🎉 Loyal guests like you make {store_name} special! Enjoy your next visit with an instant counter reward — no app needed, just show this chat. 💙",
+            "image_url": image_url,
+        },
+    ]
 
 
 async def generate_manual_copy_options(
@@ -165,50 +144,140 @@ async def generate_manual_copy_options(
     reward_summary: Optional[str] = None,
     tone: str = "warm",
 ) -> List[Dict[str, str]]:
-    """
-    Turn a 5-word owner note into 3 polished, warm, Meta-safe copy options
-    ready to pick in 1 click inside the Manual Messaging & Gift Card Studio.
-    """
-    preset = get_industry_preset(store.get("business_type", "other"))
-    llm_data = await _call_llm_json(
-        system_prompt=(
-            "Create 3 distinct, concise, Meta-safe WhatsApp message options for an Indian local business owner. "
-            "Return JSON: {\"options\": [{\"label\": str, \"headline\": str, \"body_note\": str}, ...]} "
-            "Keep body_note under 160 chars."
-        ),
-        user_prompt=(
-            f"Store: {store['name']} ({preset['label']}). Type: {message_type}. "
-            f"Owner rough idea: {rough_idea}. Reward: {reward_summary or 'None'}. Tone: {tone}."
-        ),
-    )
-    if llm_data and isinstance(llm_data.get("options"), list) and len(llm_data["options"]) >= 3:
-        return [
-            {
-                "label": str(o.get("label", f"Option {i+1}")),
-                "headline": str(o.get("headline", rough_idea))[:100],
-                "body_note": str(o.get("body_note", rough_idea))[:240],
-            }
-            for i, o in enumerate(llm_data["options"][:3])
-        ]
+    """Generate 3 distinct Meta-safe WhatsApp options for Manual Messaging Studio."""
+    store_name = store.get("name", "our shop")
+    btype = (store.get("custom_business_type") or store.get("business_type") or "shop").replace("_", " ")
+    reward_tag = f" ({reward_summary})" if reward_summary else ""
+    clean_idea = rough_idea.strip()
 
-    reward_bit = f" ({reward_summary})" if reward_summary else ""
+    llm_out = await _call_llm_chat(
+        f"Write 3 distinct WhatsApp copy options in JSON array format "
+        f'[{{"label":"...","headline":"...","body_note":"..."}}] for {store_name} ({btype}). '
+        f"Tone: {tone}. Message type: {message_type}. Keep body_note <= 180 chars with tasteful emojis.",
+        f"Idea: {clean_idea}\nReward: {reward_summary or 'None'}",
+    )
+    if llm_out:
+        try:
+            start = llm_out.find("[")
+            end = llm_out.rfind("]")
+            if start != -1 and end > start:
+                parsed = json.loads(llm_out[start : end + 1])
+                if isinstance(parsed, list) and len(parsed) >= 1:
+                    return [
+                        {
+                            "label": str(item.get("label") or f"Option {i + 1}")[:40],
+                            "headline": str(item.get("headline") or f"Special update from {store_name}")[:120],
+                            "body_note": str(item.get("body_note") or clean_idea)[:300],
+                        }
+                        for i, item in enumerate(parsed[:3])
+                    ]
+        except Exception:
+            pass
+
     return [
         {
-            "label": "Warm & Personal",
-            "headline": f"A special treat from {store['name']}",
-            "body_note": f"We truly appreciate your visits! Enjoy {rough_idea}{reward_bit} on your next stop by.",
+            "label": f"{tone.title()} & Personal",
+            "headline": f"✨ Special {btype} treat from {store_name}",
+            "body_note": f"✨ {clean_idea}{reward_tag}! Drop by {store_name} and flash this WhatsApp pass at the counter. 🎁",
         },
         {
-            "label": "Crisp & Direct",
-            "headline": f"Exclusive VIP Offer at {store['name']}",
-            "body_note": f"Just for our WhatsApp members: {rough_idea}{reward_bit}. Show your code at the counter!",
+            "label": "Playful VIP",
+            "headline": f"🎉 Your VIP invite at {store_name}",
+            "body_note": f"🎉 Good news for our regulars — {clean_idea}{reward_tag}! Treat yourself this week at {store_name}. 💫",
         },
         {
-            "label": "Celebratory & Local",
-            "headline": f"Something special awaits at {store['name']}",
-            "body_note": f"Drop in this week and treat yourself — {rough_idea}{reward_bit}, crafted just for you.",
+            "label": "Short & Punchy",
+            "headline": f"🔥 Limited perk at {store_name}",
+            "body_note": f"🔥 {clean_idea}{reward_tag}. Show this message at {store_name} billing desk before it wraps up! 💙",
         },
     ]
+
+
+async def generate_meta_safe_template(
+    store: Dict[str, Any],
+    occasion: str,
+    tone: str = "warm",
+    include_discount: bool = True,
+    extra_notes: Optional[str] = None,
+    image_url: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Generate and persist a Meta-safe AI campaign template row in ai_campaigns."""
+    sb = get_supabase_client()
+    store_name = store.get("name", "our store")
+    note_part = f" {extra_notes.strip()}" if extra_notes else ""
+
+    llm_body = await _call_llm_chat(
+        f"Write 1 Meta WhatsApp marketing template for {store_name} for occasion '{occasion}' in a '{tone}' tone. "
+        "Include placeholders {{1}} for customer name, {{2}} for offer label, and {{3}} for coupon code. "
+        "Use 2-3 emojis, keep under 260 characters.",
+        f"Extra notes: {extra_notes or 'None'} | Include discount: {include_discount}",
+    )
+
+    if llm_body and "{{1}}" in llm_body and "{{3}}" in llm_body:
+        generated_body = llm_body
+    else:
+        emoji = "🎉" if tone in ("festive", "playful") else ("🔥" if tone == "urgent" else "✨")
+        if include_discount:
+            generated_body = (
+                f"{emoji} Hi {{{{1}}}}! Celebrate {occasion} at {store_name} with *{{{{2}}}}*!{note_part} "
+                f"Show code *{{{{3}}}}* at the counter. Reply STOP to opt out."
+            )
+        else:
+            generated_body = (
+                f"{emoji} Hi {{{{1}}}}! Warm {occasion} wishes from {store_name}!{note_part} "
+                f"Drop by soon for {{{{2}}}} (Pass: *{{{{3}}}}*). Reply STOP to opt out."
+            )
+
+    row: Dict[str, Any] = {
+        "store_id": store["id"],
+        "occasion": occasion,
+        "meta_template_name": "owner_special_offer",
+        "generated_body": generated_body,
+        "discount_enabled": include_discount,
+        "status": "approved",
+        "recipient_count": 0,
+    }
+    if image_url:
+        row["image_url"] = image_url
+
+    resp = sb.table("ai_campaigns").insert(row).execute()
+    return resp.data[0]
+
+
+async def generate_personalized_checkin_hook(
+    store: Dict[str, Any],
+    customer: Dict[str, Any],
+    days_absent: int,
+) -> Tuple[str, int]:
+    """Return a rotated, category-aware comeback hook and next template variant index."""
+    last_variant = int(customer.get("last_auto_template_variant") or 0)
+    next_variant = (last_variant + 1) % len(CHECKIN_VARIANTS)
+    category = (store.get("custom_business_type") or store.get("business_type") or "shop").replace("_", " ")
+    store_name = store.get("name", "our store")
+
+    llm_hook = await _call_llm_chat(
+        f"Write 1 short (max 110 chars), non-repetitive WhatsApp comeback hook for {customer.get('name', 'friend')} "
+        f"from {store_name} ({category}) after {days_absent} days away. Include 1-2 emojis.",
+        f"Variation #{next_variant + 1}; avoid repeating standard clichés.",
+    )
+    if llm_hook:
+        return llm_hook[:160], next_variant
+
+    hook = CHECKIN_VARIANTS[next_variant].format(
+        days=days_absent,
+        store=store_name,
+        category=category,
+    )
+    return hook, next_variant
+
+
+def generate_24h_auto_reply(store_name: str, incoming_text: str) -> str:
+    txt = (incoming_text or "").lower()
+    if any(k in txt for k in ["time", "open", "hour", "close"]):
+        return f"🕒 {store_name} is delighted to welcome you! Reply with your preferred time or drop right in and flash your WhatsApp pass at the counter. ✨"
+    if any(k in txt for k in ["offer", "discount", "coupon", "code"]):
+        return f"🎁 Your active {store_name} vouchers are saved right in this chat! Just show your latest code at the billing desk to claim your savings. 💙"
+    return f"✨ Thanks for messaging {store_name}! Our team has received your note and will get right back to you. Show any active reward code in this chat on your next visit! 🎉"
 
 
 async def generate_whatsapp_auto_reply(
@@ -216,46 +285,12 @@ async def generate_whatsapp_auto_reply(
     customer: Dict[str, Any],
     incoming_text: str,
 ) -> str:
-    """Answer customer replies inside Meta's free 24-hour Service Window."""
-    sb = get_supabase_client()
-    lower = incoming_text.strip().lower()
-
-    active_coupon_resp = (
-        sb.table("coupons")
-        .select("*")
-        .eq("store_id", store["id"])
-        .eq("customer_id", customer["id"])
-        .eq("is_redeemed", False)
-        .order("created_at", desc=True)
-        .limit(1)
-        .execute()
+    """Generate a free 24-hour Meta Service Window reply for incoming WhatsApp queries."""
+    store_name = store.get("name", "our store")
+    llm_reply = await _call_llm_chat(
+        f"You are the friendly WhatsApp concierge for {store_name}. Reply briefly (under 240 chars) to customer {customer.get('name', '')}.",
+        incoming_text,
     )
-    coupon = active_coupon_resp.data[0] if active_coupon_resp.data else None
-
-    if any(k in lower for k in ("address", "location", "where", "map")):
-        return (
-            f"📍 {store['name']} is located at {store.get('address') or store.get('city') or 'our main store'}. "
-            f"We'd love to see you soon!"
-        )
-
-    if any(k in lower for k in ("code", "coupon", "offer", "discount", "gift", "voucher")):
-        if coupon:
-            exp = coupon["expires_at"][:10]
-            return (
-                f"🎟️ Hi {customer['name']}! Your active code at {store['name']} is *{coupon['code']}* "
-                f"(valid till {exp}). Just show this message at the billing counter!"
-            )
-        return (
-            f"Hi {customer['name']}! You don't have an active unused code right now. "
-            f"Scan our counter QR on your next visit to unlock a fresh reward!"
-        )
-
-    return (
-        f"Hi {customer['name']}! Thanks for messaging {store['name']}. "
-        + (
-            f"Your active code is *{coupon['code']}*. "
-            if coupon
-            else ""
-        )
-        + "Reply with 'CODE' for your voucher, 'ADDRESS' for directions, or 'STOP' to opt out."
-    )
+    if llm_reply:
+        return llm_reply
+    return generate_24h_auto_reply(store_name, incoming_text)

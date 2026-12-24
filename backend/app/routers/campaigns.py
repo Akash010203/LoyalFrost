@@ -13,8 +13,8 @@ from app.schemas.campaign import (
 )
 from app.services.ai_campaign_service import generate_meta_safe_template
 from app.services.antispam_guard import can_send_promo, get_store_monthly_send_count
-from app.services.coupon_service import create_coupon_record
-from app.services.discount_engine import generate_weighted_discount
+from app.services.coupon_service import create_coupon_record, get_jackpots_awarded_today
+from app.services.discount_engine import roll_weighted_discount
 from app.services.whatsapp_client import send_whatsapp_template
 
 router = APIRouter(prefix="/api/v1/campaigns", tags=["AI Campaigns"])
@@ -45,6 +45,7 @@ async def generate_campaign(
         tone=payload.tone,
         include_discount=payload.include_discount,
         extra_notes=payload.extra_notes,
+        image_url=payload.image_url,
     )
     return CampaignItem(**record)
 
@@ -77,6 +78,8 @@ async def broadcast_campaign(
 
     customers = q.execute().data or []
     store_used = get_store_monthly_send_count(store["id"])
+    jackpots_today = get_jackpots_awarded_today(store["id"])
+    daily_jp_limit = int(store.get("daily_jackpot_limit") or 1)
 
     sent_count = 0
     skipped_count = 0
@@ -95,24 +98,32 @@ async def broadcast_campaign(
         offer_label = "Special VIP Treat"
 
         if campaign.get("discount_enabled", True):
-            roll = generate_weighted_discount(
-                int(store["min_discount"]),
-                int(store["max_discount"]),
-                int(store["safe_cap"]),
-                float(store["safe_weight"]),
+            roll = roll_weighted_discount(
+                min_discount=int(store["min_discount"]),
+                max_discount=int(store["max_discount"]),
+                safe_cap=int(store["safe_cap"]),
+                safe_weight=float(store["safe_weight"]),
+                discount_mode=store.get("discount_mode") or "weighted_default",
+                custom_reward_slots=store.get("custom_reward_slots"),
+                visit_count=max(2, int(cust.get("visit_count") or 1)),
+                jackpots_awarded_today=jackpots_today,
+                daily_jackpot_limit=daily_jp_limit,
             )
+            if roll.is_jackpot:
+                jackpots_today += 1
+            pct = max(1, roll.discount_percent)
             coupon = create_coupon_record(
                 store_id=store["id"],
                 customer_id=cust["id"],
                 trigger_type="festival_campaign",
                 validity_days=int(store.get("coupon_validity_days", 14)),
-                discount_percent=roll.discount_percent,
+                discount_percent=pct,
                 is_jackpot=roll.is_jackpot,
                 issued_by="owner_manual",
             )
             coupon_id = coupon["id"]
             coupon_code = coupon["code"]
-            offer_label = f"{roll.discount_percent}% OFF"
+            offer_label = f"{pct}% OFF"
 
         body = campaign["generated_body"]
         rendered = (
@@ -129,6 +140,7 @@ async def broadcast_campaign(
             trigger_type="festival_campaign",
             message_category="marketing",
             coupon_id=coupon_id,
+            image_url=campaign.get("image_url"),
         )
         if wa_res["status"] in ("sent", "demo_simulated"):
             sent_count += 1

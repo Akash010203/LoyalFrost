@@ -1,5 +1,6 @@
-from datetime import datetime, timezone
-from fastapi import APIRouter, HTTPException, Request, status
+from datetime import datetime, timedelta, timezone
+from typing import Optional
+from fastapi import APIRouter, HTTPException, Query, Request, status
 from slowapi import Limiter
 from slowapi.util import get_remote_address
 
@@ -7,8 +8,8 @@ from app.core.supabase_client import get_supabase_client
 from app.schemas.customer import CustomerCaptureRequest, CustomerCaptureResponse
 from app.schemas.store import PublicPlatformStats, StorePublicResponse
 from app.services.antispam_guard import check_welcome_cooldown
-from app.services.coupon_service import create_coupon_record
-from app.services.discount_engine import generate_weighted_discount
+from app.services.coupon_service import create_coupon_record, get_jackpots_awarded_today
+from app.services.discount_engine import roll_weighted_discount
 from app.services.master_templates import render_master_template
 from app.services.phone_utils import mask_phone, normalize_indian_phone
 from app.services.whatsapp_client import send_whatsapp_template
@@ -17,9 +18,29 @@ router = APIRouter(prefix="/api/v1", tags=["Public Capture"])
 limiter = Limiter(key_func=get_remote_address)
 
 
+def _ensure_store_available(store: dict, qr_token: Optional[str] = None) -> None:
+    if not store.get("is_active", True):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This store's loyalty program is currently paused.",
+        )
+    if store.get("is_trial_demo") and store.get("trial_expires_at"):
+        exp = datetime.fromisoformat(str(store["trial_expires_at"]).replace("Z", "+00:00"))
+        if exp < datetime.now(timezone.utc):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="This 1-day trial demo has expired.",
+            )
+    if qr_token and store.get("unique_qr_token") and qr_token.strip() != store["unique_qr_token"]:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Invalid or revoked shop QR token.",
+        )
+
+
 @router.get("/public/stats", response_model=PublicPlatformStats)
 def get_public_platform_stats() -> PublicPlatformStats:
-    """Live dynamic counts for the editorial hero floating avatar pill."""
+    """Live dynamic counts for landing stats."""
     sb = get_supabase_client()
     try:
         stores_resp = (
@@ -37,23 +58,28 @@ def get_public_platform_stats() -> PublicPlatformStats:
         )
     except Exception:
         return PublicPlatformStats(
-            active_shops=323,
-            total_customers=14820,
-            total_coupons_redeemed=6190,
+            active_shops=3,
+            total_customers=0,
+            total_coupons_redeemed=0,
             avg_repeat_lift_pct=42,
         )
 
 
 @router.get("/stores/{slug}", response_model=StorePublicResponse)
-def get_public_store(slug: str) -> StorePublicResponse:
+def get_public_store(
+    slug: str,
+    qr: Optional[str] = Query(default=None),
+) -> StorePublicResponse:
     """Safe public store branding & offer config (never exposes tokens or PIN hashes)."""
     sb = get_supabase_client()
     resp = (
         sb.table("stores")
         .select(
-            "id, slug, name, business_type, logo_url, brand_color, city, address, "
-            "google_review_url, offer_headline, offer_subtext, min_discount, max_discount, "
-            "coupon_validity_days, is_demo_mode, is_active"
+            "id, slug, name, business_type, custom_business_type, logo_url, brand_color, "
+            "city, address, lat, lng, google_review_url, offer_headline, offer_subtext, "
+            "min_discount, max_discount, coupon_validity_days, coupon_expiry_minutes, "
+            "capture_mode, discount_mode, unique_qr_token, is_trial_demo, trial_expires_at, "
+            "is_demo_mode, is_active"
         )
         .eq("slug", slug.strip().lower())
         .limit(1)
@@ -65,11 +91,7 @@ def get_public_store(slug: str) -> StorePublicResponse:
             detail="Shop not found. Please check your QR link.",
         )
     store = resp.data[0]
-    if not store.get("is_active", True):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="This store's loyalty program is currently paused.",
-        )
+    _ensure_store_available(store, qr_token=qr)
     return StorePublicResponse(**store)
 
 
@@ -81,11 +103,11 @@ async def capture_customer(
 ) -> CustomerCaptureResponse:
     """
     Mobile QR Customer Capture:
-    1. Normalizes Indian phone (+91)
-    2. Upserts customer scoped to store_id
-    3. Enforces 7-day welcome rescan lock (returns existing coupon if already claimed)
-    4. Rolls server-side cryptographically weighted discount
-    5. Creates anti-fraud coupon & sends WhatsApp welcome message (or demo preview)
+    1. Enforces mutually exclusive capture_mode ('qr_scan' only)
+    2. Normalizes Indian phone (+91) & upserts customer scoped to store_id
+    3. Enforces 7-day welcome rescan lock
+    4. Runs progressive weighted discount (95/5 + daily jackpot cap + Visit 2+ boost)
+    5. Creates 10-minute store-locked coupon & sends WhatsApp welcome message
     """
     sb = get_supabase_client()
     normalized_phone = normalize_indian_phone(payload.phone)
@@ -100,13 +122,16 @@ async def capture_customer(
     if not store_resp.data:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Store not found.")
     store = store_resp.data[0]
-    if not store.get("is_active", True):
+    _ensure_store_available(store, qr_token=payload.qr_token)
+
+    if store.get("capture_mode", "qr_scan") == "cashier_manual":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="This store's loyalty program is currently paused.",
+            detail="This shop uses Counter-Assisted mode. Please share your details with the cashier.",
         )
 
-    now_iso = datetime.now(timezone.utc).isoformat()
+    now_utc = datetime.now(timezone.utc)
+    now_iso = now_utc.isoformat()
     existing_cust_resp = (
         sb.table("customers")
         .select("*")
@@ -118,10 +143,21 @@ async def capture_customer(
 
     if existing_cust_resp.data:
         customer = existing_cust_resp.data[0]
+        existing_coupon = check_welcome_cooldown(store["id"], customer["id"])
+        prev_last_visit = customer.get("last_visit_at")
+        visit_count = int(customer.get("visit_count") or 1)
+
+        # If returning outside the 7-day cooldown after a prior unredeemed visit, treat as a new visit
+        if not existing_coupon and prev_last_visit:
+            last_dt = datetime.fromisoformat(str(prev_last_visit).replace("Z", "+00:00"))
+            if (now_utc - last_dt) >= timedelta(days=7) and visit_count == 1:
+                visit_count = 2
+
         update_data = {
             "name": payload.name.strip(),
             "opted_in": payload.opted_in,
             "last_visit_at": now_iso,
+            "visit_count": visit_count,
         }
         if payload.birth_month is not None:
             update_data["birth_month"] = payload.birth_month
@@ -134,6 +170,7 @@ async def capture_customer(
         )
         customer = updated_cust.data[0]
     else:
+        existing_coupon = None
         inserted_cust = (
             sb.table("customers")
             .insert(
@@ -152,19 +189,27 @@ async def capture_customer(
         )
         customer = inserted_cust.data[0]
 
+    expiry_mins = int(store.get("coupon_expiry_minutes") or 10)
+    visit_count = int(customer.get("visit_count") or 1)
+
     # 7-day welcome rescan anti-abuse lock
-    existing_coupon = check_welcome_cooldown(store["id"], customer["id"])
     if existing_coupon:
+        pct = int(existing_coupon.get("discount_percent") or 0)
+        is_bl = pct == 0
         exp_str = existing_coupon["expires_at"][:10]
-        preview = render_master_template(
-            "welcome_reward",
-            [
-                customer["name"],
-                store["name"],
-                f"{existing_coupon['discount_percent']}% OFF",
-                existing_coupon["code"],
-                exp_str,
-            ],
+        preview = (
+            "Better luck next time! Visit #2 guarantees 6%–10% OFF."
+            if is_bl
+            else render_master_template(
+                "welcome_reward",
+                [
+                    customer["name"],
+                    store["name"],
+                    f"{pct}% OFF",
+                    existing_coupon["code"],
+                    exp_str,
+                ],
+            )
         )
         return CustomerCaptureResponse(
             customer_id=customer["id"],
@@ -172,55 +217,70 @@ async def capture_customer(
             masked_phone=mask_phone(customer["phone"]),
             coupon_id=existing_coupon["id"],
             coupon_code=existing_coupon["code"],
-            discount_percent=int(existing_coupon["discount_percent"] or 0),
+            discount_percent=pct,
             is_jackpot=bool(existing_coupon.get("is_jackpot", False)),
+            is_better_luck=is_bl,
+            label="Better Luck Next Time" if is_bl else f"{pct}% OFF",
+            visit_count=visit_count,
+            expiry_minutes=expiry_mins,
             already_claimed=True,
             expires_at=existing_coupon["expires_at"],
-            whatsapp_status="already_sent",
+            whatsapp_status="better_luck_no_voucher" if is_bl else "already_sent",
             whatsapp_preview=preview,
             is_demo_mode=bool(store.get("is_demo_mode", True)),
             store_name=store["name"],
             google_review_url=store.get("google_review_url"),
         )
 
-    roll = generate_weighted_discount(
-        min_pct=int(store["min_discount"]),
-        max_pct=int(store["max_discount"]),
-        safe_cap=int(store["safe_cap"]),
-        safe_weight=float(store["safe_weight"]),
+    jackpots_today = get_jackpots_awarded_today(store["id"])
+    roll = roll_weighted_discount(
+        min_discount=int(store.get("min_discount") or 1),
+        max_discount=int(store.get("max_discount") or 20),
+        safe_cap=int(store.get("safe_cap") or 10),
+        safe_weight=float(store.get("safe_weight") or 0.95),
+        discount_mode=store.get("discount_mode") or "weighted_default",
+        custom_reward_slots=store.get("custom_reward_slots"),
+        visit_count=visit_count,
+        jackpots_awarded_today=jackpots_today,
+        daily_jackpot_limit=int(store.get("daily_jackpot_limit") or 1),
     )
 
     coupon = create_coupon_record(
         store_id=store["id"],
         customer_id=customer["id"],
         trigger_type="welcome",
-        validity_days=int(store.get("coupon_validity_days", 14)),
+        validity_minutes=expiry_mins,
         reward_type="percent_discount",
         discount_percent=roll.discount_percent,
         is_jackpot=roll.is_jackpot,
         issued_by="system_auto",
+        is_redeemed=roll.is_better_luck,
     )
 
-    exp_str = coupon["expires_at"][:10]
-    body_params = [
-        customer["name"],
-        store["name"],
-        f"{roll.discount_percent}% OFF",
-        coupon["code"],
-        exp_str,
-    ]
-    rendered_preview = render_master_template("welcome_reward", body_params)
-
-    wa_result = await send_whatsapp_template(
-        store=store,
-        customer=customer,
-        template_name="welcome_reward",
-        body_params=body_params,
-        rendered_preview=rendered_preview,
-        trigger_type="welcome",
-        message_category="utility",
-        coupon_id=coupon["id"],
-    )
+    if roll.is_better_luck:
+        rendered_preview = f"Thanks for visiting {store['name']}! Visit #2 guarantees 6%–10% OFF."
+        wa_status = "better_luck_no_voucher"
+    else:
+        exp_str = f"{expiry_mins} mins"
+        body_params = [
+            customer["name"],
+            store["name"],
+            f"{roll.discount_percent}% OFF",
+            coupon["code"],
+            exp_str,
+        ]
+        rendered_preview = render_master_template("welcome_reward", body_params)
+        wa_result = await send_whatsapp_template(
+            store=store,
+            customer=customer,
+            template_name="welcome_reward",
+            body_params=body_params,
+            rendered_preview=rendered_preview,
+            trigger_type="welcome",
+            message_category="utility",
+            coupon_id=coupon["id"],
+        )
+        wa_status = wa_result["status"]
 
     return CustomerCaptureResponse(
         customer_id=customer["id"],
@@ -230,9 +290,13 @@ async def capture_customer(
         coupon_code=coupon["code"],
         discount_percent=roll.discount_percent,
         is_jackpot=roll.is_jackpot,
+        is_better_luck=roll.is_better_luck,
+        label=roll.label,
+        visit_count=visit_count,
+        expiry_minutes=expiry_mins,
         already_claimed=False,
         expires_at=coupon["expires_at"],
-        whatsapp_status=wa_result["status"],
+        whatsapp_status=wa_status,
         whatsapp_preview=rendered_preview,
         is_demo_mode=bool(store.get("is_demo_mode", True)),
         store_name=store["name"],

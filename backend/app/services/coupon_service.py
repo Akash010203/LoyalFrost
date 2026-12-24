@@ -2,10 +2,13 @@ import re
 import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional
+from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException, status
 
 from app.core.supabase_client import get_supabase_client
+
+IST = ZoneInfo("Asia/Kolkata")
 
 # Unambiguous uppercase alphanumeric alphabet (excludes 0, O, 1, I, L)
 SAFE_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"
@@ -35,7 +38,7 @@ def generate_coupon_code(
 ) -> str:
     """
     Generate anti-fraud unambiguous coupon codes:
-    - percent_discount: BDAY-07-K9M4 / WELC-12-X4P7
+    - percent_discount: BDAY-07-K9M4 / WELC-12-X4P7 / BLNT-00-X4P7
     - flat_gift_card:   GIFT-250-K8M4
     - freebie_item:     FREE-COF-X9R2
     """
@@ -46,6 +49,8 @@ def generate_coupon_code(
     if reward_type == "freebie_item":
         clean_tag = re.sub(r"[^A-Za-z]", "", (freebie_label or "PERK").upper())[:3] or "PRK"
         return f"FREE-{clean_tag}-{suffix}"
+    if discount_pct == 0:
+        return f"BLNT-00-{suffix}"
 
     prefix = TRIGGER_PREFIX.get(trigger_type, "LOYL")
     pct = int(discount_pct or 5)
@@ -65,8 +70,26 @@ def format_reward_badge(coupon: Dict[str, Any]) -> str:
         label = coupon.get("freebie_label") or "Complimentary Perk"
         return f"🎉 FREE: {label}{min_bill_str}"
 
-    pct = coupon.get("discount_percent") or 0
-    return f"🏷️ {pct}% OFF TOTAL BILL{min_bill_str}"
+    pct = coupon.get("discount_percent")
+    if pct == 0:
+        return "Better Luck Next Time"
+    return f"🏷️ {pct or 0}% OFF TOTAL BILL{min_bill_str}"
+
+
+def get_jackpots_awarded_today(store_id: str) -> int:
+    """Count jackpots issued today (IST) for this store to enforce daily_jackpot_limit."""
+    sb = get_supabase_client()
+    today_start_ist = datetime.now(IST).replace(hour=0, minute=0, second=0, microsecond=0)
+    today_start_utc = today_start_ist.astimezone(timezone.utc).isoformat()
+    resp = (
+        sb.table("coupons")
+        .select("id", count="exact")
+        .eq("store_id", store_id)
+        .eq("is_jackpot", True)
+        .gte("created_at", today_start_utc)
+        .execute()
+    )
+    return int(resp.count or 0)
 
 
 def create_coupon_record(
@@ -74,6 +97,7 @@ def create_coupon_record(
     customer_id: str,
     trigger_type: str,
     validity_days: int = 14,
+    validity_minutes: Optional[int] = None,
     reward_type: str = "percent_discount",
     discount_percent: Optional[int] = None,
     is_jackpot: bool = False,
@@ -83,10 +107,15 @@ def create_coupon_record(
     personal_note: Optional[str] = None,
     issued_by: str = "system_auto",
     manual_dispatch_id: Optional[str] = None,
+    is_redeemed: bool = False,
 ) -> Dict[str, Any]:
     """Persist a unique coupon row in Supabase with collision retry."""
     sb = get_supabase_client()
-    expires_at = datetime.now(timezone.utc) + timedelta(days=validity_days)
+    now_utc = datetime.now(timezone.utc)
+    if validity_minutes is not None:
+        expires_at = now_utc + timedelta(minutes=int(validity_minutes))
+    else:
+        expires_at = now_utc + timedelta(days=int(validity_days))
 
     for _ in range(5):
         code = generate_coupon_code(
@@ -105,7 +134,7 @@ def create_coupon_record(
             "is_jackpot": is_jackpot,
             "trigger_type": trigger_type,
             "expires_at": expires_at.isoformat(),
-            "is_redeemed": False,
+            "is_redeemed": is_redeemed,
             "flat_amount_inr": flat_amount_inr,
             "min_bill_inr": min_bill_inr,
             "freebie_label": freebie_label,
@@ -130,12 +159,12 @@ def create_coupon_record(
 def verify_coupon_lookup(store_id: str, query: str) -> Dict[str, Any]:
     """
     Match exact uppercase coupon code OR last 4-10 digits of customer phone.
-    Returns combined coupon + customer dictionary.
+    Strictly locked to store_id (cross-store vouchers are rejected).
     """
     sb = get_supabase_client()
     cleaned = query.strip().upper()
 
-    # 1. Exact coupon code lookup
+    # 1. Exact coupon code lookup (single-store lock via store_id)
     by_code = (
         sb.table("coupons")
         .select("*, customers(id, name, phone, visit_count)")
@@ -176,9 +205,8 @@ def verify_coupon_lookup(store_id: str, query: str) -> Dict[str, Any]:
 
     raise HTTPException(
         status_code=status.HTTP_404_NOT_FOUND,
-        detail="No matching coupon found for that code or phone digits.",
+        detail="No matching coupon found for this store. Vouchers from other shops are not accepted.",
     )
-
 
 
 def compute_bill_discount(
@@ -224,9 +252,18 @@ def redeem_coupon_atomic(
         .execute()
     )
     if not existing_resp.data:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Coupon not found.")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Coupon not found for this store.",
+        )
 
     coupon = existing_resp.data[0]
+    if (coupon.get("reward_type") or "percent_discount") == "percent_discount" and coupon.get("discount_percent") == 0:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="This was a 'Better Luck Next Time' outcome and has no redeemable discount.",
+        )
+
     if coupon.get("is_redeemed"):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,

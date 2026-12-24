@@ -20,6 +20,10 @@ def compute_message_cost(message_category: str, is_demo: bool) -> float:
     return COST_MAP_INR.get(message_category, 1.02)
 
 
+def _resolve_store_phone_id(store: Dict[str, Any]) -> Optional[str]:
+    return store.get("whatsapp_phone_number_id") or store.get("whatsapp_phone_id")
+
+
 async def send_whatsapp_template(
     store: Dict[str, Any],
     customer: Dict[str, Any],
@@ -30,16 +34,18 @@ async def send_whatsapp_template(
     message_category: str = "marketing",
     coupon_id: Optional[str] = None,
     manual_dispatch_id: Optional[str] = None,
+    image_url: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
-    Send an official Meta WhatsApp Cloud API v21.0 template message with
-    exponential backoff retry (max 2 retries on 429/5xx), OR run in
-    instant zero-cost Demo Simulation Mode for walk-in sales demos.
+    Send an official Meta WhatsApp Cloud API v21.0 template message (with optional
+    image media header and exponential backoff retry on 429/5xx), OR run in
+    instant zero-cost Demo Simulation Mode.
     """
     settings = get_settings()
     sb = get_supabase_client()
 
-    is_demo = bool(store.get("is_demo_mode", True)) or not store.get("whatsapp_access_token") or not store.get("whatsapp_phone_id")
+    phone_id = _resolve_store_phone_id(store)
+    is_demo = bool(store.get("is_demo_mode", True)) or not store.get("whatsapp_access_token") or not phone_id
     estimated_cost = compute_message_cost(message_category, is_demo)
     now_iso = datetime.now(timezone.utc).isoformat()
 
@@ -47,11 +53,26 @@ async def send_whatsapp_template(
     meta_message_id: Optional[str] = None
     error_message: Optional[str] = None
 
-    if not is_demo:
-        phone_id = store["whatsapp_phone_id"]
+    if not is_demo and phone_id:
         access_token = store["whatsapp_access_token"]
         to_digits = customer["phone"].lstrip("+")
         url = f"https://graph.facebook.com/{settings.meta_graph_api_version}/{phone_id}/messages"
+
+        components: List[Dict[str, Any]] = []
+        if image_url and image_url.startswith(("http://", "https://")):
+            components.append(
+                {
+                    "type": "header",
+                    "parameters": [{"type": "image", "image": {"link": image_url}}],
+                }
+            )
+        components.append(
+            {
+                "type": "body",
+                "parameters": [{"type": "text", "text": str(p)} for p in body_params],
+            }
+        )
+
         payload = {
             "messaging_product": "whatsapp",
             "to": to_digits,
@@ -59,12 +80,7 @@ async def send_whatsapp_template(
             "template": {
                 "name": template_name,
                 "language": {"code": "en"},
-                "components": [
-                    {
-                        "type": "body",
-                        "parameters": [{"type": "text", "text": str(p)} for p in body_params],
-                    }
-                ],
+                "components": components,
             },
         }
         headers = {
@@ -126,6 +142,7 @@ async def send_whatsapp_template(
         "rendered_preview": rendered_preview,
         "estimated_cost_inr": estimated_cost,
         "error_message": error_message,
+        "has_image": bool(image_url),
     }
 
 
@@ -135,11 +152,12 @@ async def send_whatsapp_freeform_reply(
     text: str,
 ) -> Dict[str, Any]:
     """Send a free 24-hour Service Window text reply via Meta Cloud API."""
-    if bool(store.get("is_demo_mode", True)) or not store.get("whatsapp_access_token") or not store.get("whatsapp_phone_id"):
+    phone_id = _resolve_store_phone_id(store)
+    if bool(store.get("is_demo_mode", True)) or not store.get("whatsapp_access_token") or not phone_id:
         return {"status": "demo_simulated", "text": text}
 
     settings = get_settings()
-    url = f"https://graph.facebook.com/{settings.meta_graph_api_version}/{store['whatsapp_phone_id']}/messages"
+    url = f"https://graph.facebook.com/{settings.meta_graph_api_version}/{phone_id}/messages"
     payload = {
         "messaging_product": "whatsapp",
         "to": customer_phone.lstrip("+"),
@@ -155,3 +173,35 @@ async def send_whatsapp_freeform_reply(
         if 200 <= resp.status_code < 300:
             return {"status": "sent", "text": text}
         return {"status": "failed", "error": resp.text[:200]}
+
+
+async def send_whatsapp_owner_alert(
+    store: Dict[str, Any],
+    owner_phone: str,
+    text: str,
+) -> Dict[str, Any]:
+    """Send 2-day subscription expiry alert to shop owner via Meta Cloud API or Demo Simulation."""
+    phone_id = _resolve_store_phone_id(store)
+    if bool(store.get("is_demo_mode", True)) or not store.get("whatsapp_access_token") or not phone_id:
+        return {"status": "demo_simulated", "to": owner_phone, "text": text}
+
+    settings = get_settings()
+    url = f"https://graph.facebook.com/{settings.meta_graph_api_version}/{phone_id}/messages"
+    payload = {
+        "messaging_product": "whatsapp",
+        "to": owner_phone.lstrip("+"),
+        "type": "text",
+        "text": {"body": text[:1000]},
+    }
+    headers = {
+        "Authorization": f"Bearer {store['whatsapp_access_token']}",
+        "Content-Type": "application/json",
+    }
+    async with httpx.AsyncClient(timeout=12.0) as client:
+        try:
+            resp = await client.post(url, json=payload, headers=headers)
+            if 200 <= resp.status_code < 300:
+                return {"status": "sent", "to": owner_phone}
+            return {"status": "failed", "error": resp.text[:200]}
+        except httpx.RequestError as exc:
+            return {"status": "failed", "error": str(exc)[:200]}
