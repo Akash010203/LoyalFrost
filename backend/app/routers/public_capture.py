@@ -1,14 +1,19 @@
 from datetime import datetime, timedelta, timezone
-from typing import Optional
+from typing import Any, Dict, Optional
 from fastapi import APIRouter, HTTPException, Query, Request, status
 from slowapi import Limiter
 from slowapi.util import get_remote_address
 
+from app.core.config import get_settings
 from app.core.supabase_client import get_supabase_client
 from app.schemas.customer import CustomerCaptureRequest, CustomerCaptureResponse
 from app.schemas.store import PublicPlatformStats, StorePublicResponse
 from app.services.antispam_guard import check_welcome_cooldown
-from app.services.coupon_service import create_coupon_record, get_jackpots_awarded_today
+from app.services.coupon_service import (
+    create_coupon_record,
+    generate_coupon_code,
+    get_jackpots_awarded_today,
+)
 from app.services.discount_engine import roll_weighted_discount
 from app.services.master_templates import render_master_template
 from app.services.phone_utils import mask_phone, normalize_indian_phone
@@ -16,6 +21,104 @@ from app.services.whatsapp_client import send_whatsapp_template
 
 router = APIRouter(prefix="/api/v1", tags=["Public Capture"])
 limiter = Limiter(key_func=get_remote_address)
+
+# Local preview metadata used ONLY when SUPABASE_URL is still the unconfigured placeholder
+_PLACEHOLDER_DEMO_STORES: Dict[str, Dict[str, Any]] = {
+    "brewhouse-cafe": {
+        "id": "demo-brewhouse-cafe",
+        "slug": "brewhouse-cafe",
+        "name": "Brewhouse Artisan Cafe",
+        "business_type": "cafe",
+        "custom_business_type": None,
+        "logo_url": None,
+        "brand_color": "#0B63F6",
+        "city": "Bengaluru",
+        "address": "12th Main, Indiranagar, Bengaluru",
+        "lat": 12.9716,
+        "lng": 77.5946,
+        "google_review_url": "https://g.page/r/brewhouse-cafe-demo/review",
+        "offer_headline": "Scratch & Win Up to 20% OFF Your Brew",
+        "offer_subtext": "Enter your details below to unlock an instant 10-minute WhatsApp reward.",
+        "min_discount": 1,
+        "max_discount": 20,
+        "safe_cap": 10,
+        "safe_weight": 0.95,
+        "daily_jackpot_limit": 1,
+        "coupon_validity_days": 14,
+        "coupon_expiry_minutes": 10,
+        "capture_mode": "qr_scan",
+        "discount_mode": "weighted_default",
+        "unique_qr_token": None,
+        "is_trial_demo": False,
+        "trial_expires_at": None,
+        "is_demo_mode": True,
+        "is_active": True,
+    },
+    "clarity-lens-hub": {
+        "id": "demo-clarity-lens-hub",
+        "slug": "clarity-lens-hub",
+        "name": "Clarity Lens Hub",
+        "business_type": "optical",
+        "custom_business_type": None,
+        "logo_url": None,
+        "brand_color": "#0B63F6",
+        "city": "Mumbai",
+        "address": "Linking Road, Bandra West, Mumbai",
+        "lat": 19.076,
+        "lng": 72.8777,
+        "google_review_url": "https://g.page/r/clarity-lens-hub-demo/review",
+        "offer_headline": "Unlock 5% to 20% OFF Eyewear & Lenses",
+        "offer_subtext": "Get your instant VIP eyewear voucher plus free 6-month eye checkup reminders.",
+        "min_discount": 5,
+        "max_discount": 20,
+        "safe_cap": 10,
+        "safe_weight": 0.95,
+        "daily_jackpot_limit": 1,
+        "coupon_validity_days": 30,
+        "coupon_expiry_minutes": 10,
+        "capture_mode": "qr_scan",
+        "discount_mode": "weighted_default",
+        "unique_qr_token": None,
+        "is_trial_demo": False,
+        "trial_expires_at": None,
+        "is_demo_mode": True,
+        "is_active": True,
+    },
+    "volt-mobile-zone": {
+        "id": "demo-volt-mobile-zone",
+        "slug": "volt-mobile-zone",
+        "name": "Volt Mobile Zone",
+        "business_type": "mobile_shop",
+        "custom_business_type": None,
+        "logo_url": None,
+        "brand_color": "#0B63F6",
+        "city": "Pune",
+        "address": "FC Road, Shivajinagar, Pune",
+        "lat": 18.5204,
+        "lng": 73.8567,
+        "google_review_url": "https://g.page/r/volt-mobile-zone-demo/review",
+        "offer_headline": "Win Up to 20% OFF Cases, Chargers & Audio",
+        "offer_subtext": "Claim your instant WhatsApp voucher on smartphone accessories & screen protection.",
+        "min_discount": 2,
+        "max_discount": 20,
+        "safe_cap": 10,
+        "safe_weight": 0.95,
+        "daily_jackpot_limit": 1,
+        "coupon_validity_days": 21,
+        "coupon_expiry_minutes": 10,
+        "capture_mode": "qr_scan",
+        "discount_mode": "weighted_default",
+        "unique_qr_token": None,
+        "is_trial_demo": False,
+        "trial_expires_at": None,
+        "is_demo_mode": True,
+        "is_active": True,
+    },
+}
+
+
+def _is_placeholder_supabase() -> bool:
+    return "placeholder.supabase.co" in get_settings().supabase_url
 
 
 def _ensure_store_available(store: dict, qr_token: Optional[str] = None) -> None:
@@ -41,6 +144,13 @@ def _ensure_store_available(store: dict, qr_token: Optional[str] = None) -> None
 @router.get("/public/stats", response_model=PublicPlatformStats)
 def get_public_platform_stats() -> PublicPlatformStats:
     """Live dynamic counts for landing stats."""
+    if _is_placeholder_supabase():
+        return PublicPlatformStats(
+            active_shops=3,
+            total_customers=0,
+            total_coupons_redeemed=0,
+            avg_repeat_lift_pct=42,
+        )
     sb = get_supabase_client()
     try:
         stores_resp = (
@@ -71,6 +181,13 @@ def get_public_store(
     qr: Optional[str] = Query(default=None),
 ) -> StorePublicResponse:
     """Safe public store branding & offer config (never exposes tokens or PIN hashes)."""
+    clean_slug = slug.strip().lower()
+    if _is_placeholder_supabase():
+        demo_store = _PLACEHOLDER_DEMO_STORES.get(clean_slug)
+        if not demo_store:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Shop not found.")
+        return StorePublicResponse(**demo_store)
+
     sb = get_supabase_client()
     resp = (
         sb.table("stores")
@@ -81,7 +198,7 @@ def get_public_store(
             "capture_mode, discount_mode, unique_qr_token, is_trial_demo, trial_expires_at, "
             "is_demo_mode, is_active"
         )
-        .eq("slug", slug.strip().lower())
+        .eq("slug", clean_slug)
         .limit(1)
         .execute()
     )
@@ -109,13 +226,56 @@ async def capture_customer(
     4. Runs progressive weighted discount (95/5 + daily jackpot cap + Visit 2+ boost)
     5. Creates 10-minute store-locked coupon & sends WhatsApp welcome message
     """
-    sb = get_supabase_client()
     normalized_phone = normalize_indian_phone(payload.phone)
+    clean_slug = payload.store_slug.strip().lower()
 
+    if _is_placeholder_supabase():
+        store = _PLACEHOLDER_DEMO_STORES.get(clean_slug)
+        if not store:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Store not found.")
+        roll = roll_weighted_discount(
+            min_discount=store["min_discount"],
+            max_discount=store["max_discount"],
+            safe_cap=store["safe_cap"],
+            safe_weight=store["safe_weight"],
+            discount_mode=store["discount_mode"],
+            visit_count=1,
+            jackpots_awarded_today=0,
+            daily_jackpot_limit=store["daily_jackpot_limit"],
+        )
+        expiry_mins = store["coupon_expiry_minutes"]
+        expires_at = datetime.now(timezone.utc) + timedelta(minutes=expiry_mins)
+        code = generate_coupon_code("welcome", discount_pct=roll.discount_percent)
+        preview = render_master_template(
+            "welcome_reward",
+            [payload.name.strip(), store["name"], f"{roll.discount_percent}% OFF", code, f"{expiry_mins} mins"],
+        )
+        return CustomerCaptureResponse(
+            customer_id="demo-customer-local",
+            customer_name=payload.name.strip(),
+            masked_phone=mask_phone(normalized_phone),
+            coupon_id="demo-coupon-local",
+            coupon_code=code,
+            discount_percent=roll.discount_percent,
+            is_jackpot=roll.is_jackpot,
+            is_better_luck=roll.is_better_luck,
+            label=roll.label,
+            visit_count=1,
+            expiry_minutes=expiry_mins,
+            already_claimed=False,
+            expires_at=expires_at,
+            whatsapp_status="demo_simulated",
+            whatsapp_preview=preview,
+            is_demo_mode=True,
+            store_name=store["name"],
+            google_review_url=store.get("google_review_url"),
+        )
+
+    sb = get_supabase_client()
     store_resp = (
         sb.table("stores")
         .select("*")
-        .eq("slug", payload.store_slug.strip().lower())
+        .eq("slug", clean_slug)
         .limit(1)
         .execute()
     )
@@ -147,7 +307,6 @@ async def capture_customer(
         prev_last_visit = customer.get("last_visit_at")
         visit_count = int(customer.get("visit_count") or 1)
 
-        # If returning outside the 7-day cooldown after a prior unredeemed visit, treat as a new visit
         if not existing_coupon and prev_last_visit:
             last_dt = datetime.fromisoformat(str(prev_last_visit).replace("Z", "+00:00"))
             if (now_utc - last_dt) >= timedelta(days=7) and visit_count == 1:
@@ -192,7 +351,6 @@ async def capture_customer(
     expiry_mins = int(store.get("coupon_expiry_minutes") or 10)
     visit_count = int(customer.get("visit_count") or 1)
 
-    # 7-day welcome rescan anti-abuse lock
     if existing_coupon:
         pct = int(existing_coupon.get("discount_percent") or 0)
         is_bl = pct == 0

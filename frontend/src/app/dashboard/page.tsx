@@ -27,6 +27,9 @@ import {
   uploadOwnerPromoImage,
 } from "@/lib/apiClient";
 
+import { ClerkSetupNotice } from "@/components/ClerkSetupNotice";
+import { isClerkConfigured } from "@/lib/clerkConfig";
+
 const DEFAULT_SLOTS: CustomRewardSlot[] = [
   { label: "Better Luck Next Time", discount_percent: 0, weight: 30, is_jackpot: false, is_better_luck: true },
   { label: "5% OFF", discount_percent: 5, weight: 50, is_jackpot: false, is_better_luck: false },
@@ -35,6 +38,13 @@ const DEFAULT_SLOTS: CustomRewardSlot[] = [
 ];
 
 export default function OwnerDashboardPage() {
+  if (!isClerkConfigured()) {
+    return <ClerkSetupNotice title="Owner Portal (Clerk)" />;
+  }
+  return <OwnerDashboardWithClerk />;
+}
+
+function OwnerDashboardWithClerk() {
   const { getToken } = useAuth();
   const [tab, setTab] = useState<"overview" | "messaging" | "rewards" | "standee" | "cashiers" | "customers">("overview");
   const [overview, setOverview] = useState<OwnerAnalyticsResponse | null>(null);

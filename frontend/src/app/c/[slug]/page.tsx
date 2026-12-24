@@ -4,6 +4,11 @@ import { useParams, useSearchParams } from "next/navigation";
 import confetti from "canvas-confetti";
 import { captureCustomerQr, getPublicStore, PublicStoreInfo } from "@/lib/apiClient";
 
+const MONTHS = [
+  "January", "February", "March", "April", "May", "June",
+  "July", "August", "September", "October", "November", "December",
+];
+
 function CustomerQrCaptureContent() {
   const { slug } = useParams<{ slug: string }>();
   const searchParams = useSearchParams();
@@ -91,15 +96,24 @@ function CustomerQrCaptureContent() {
     }
   };
 
+  const handlePhoneChange = (val: string) => {
+    const digitsOnly = val.replace(/\D/g, "").slice(0, 10);
+    setPhone(digitsOnly);
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!/^[6-9]\d{9}$/.test(phone)) {
+      setError("Please enter a valid 10-digit mobile number starting with 6, 7, 8, or 9.");
+      return;
+    }
     setLoading(true);
     setError(null);
     try {
       const res = await captureCustomerQr({
         store_slug: slug,
         qr_token: qrToken,
-        name,
+        name: name.trim(),
         phone,
         birth_month: birthMonth ? Number(birthMonth) : null,
         birth_day: birthDay ? Number(birthDay) : null,
@@ -114,7 +128,7 @@ function CustomerQrCaptureContent() {
     }
   };
 
-  // STRICT ISOLATION: Zero top navbar or links to Dashboard / Cashier / Admin
+  // STRICT ISOLATION: Zero login, zero Clerk, zero top navbar or links to Owner / Cashier / Admin
   return (
     <div className="flex min-h-screen items-center justify-center bg-[#F6F8FB] px-4 py-8">
       <div className="w-full max-w-md lf-card-elevated rounded-3xl p-6">
@@ -131,7 +145,7 @@ function CustomerQrCaptureContent() {
             </span>
             <h1 className="text-lg font-bold text-[#0F172A]">Counter-Assisted Mode Active</h1>
             <p className="text-xs text-[#475569]">
-              <b>{store.name}</b> uses cashier-assisted entry instead of QR self-scan. Please share your name, WhatsApp number, and birthday at the billing desk.
+              <b>{store.name}</b> uses cashier-assisted entry instead of QR self-scan. Please share your name, 10-digit WhatsApp number, and birthday at the billing desk.
             </p>
           </div>
         ) : !result ? (
@@ -146,36 +160,72 @@ function CustomerQrCaptureContent() {
 
             <form onSubmit={handleSubmit} className="mt-6 space-y-4">
               <div>
-                <label className="block text-xs font-semibold text-[#0F172A]">Your Name</label>
-                <input required value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g., Aarav Sharma" className="mt-1.5 h-11 w-full rounded-xl border border-[#E2E8F0] bg-white px-3.5 text-sm outline-none focus:border-[#0B63F6]" />
+                <label className="block text-xs font-semibold text-[#0F172A]">Full Name</label>
+                <input
+                  required
+                  minLength={2}
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="e.g., Aarav Sharma"
+                  className="mt-1.5 h-12 w-full rounded-xl border border-[#E2E8F0] bg-white px-3.5 text-sm outline-none focus:border-[#0B63F6]"
+                />
               </div>
+
               <div>
-                <label className="block text-xs font-semibold text-[#0F172A]">WhatsApp Number</label>
-                <div className="mt-1.5 flex h-11 items-center rounded-xl border border-[#E2E8F0] bg-white px-3.5 focus-within:border-[#0B63F6]">
+                <div className="flex items-center justify-between">
+                  <label className="block text-xs font-semibold text-[#0F172A]">10-Digit WhatsApp Number</label>
+                  <span className={`font-mono text-[11px] ${phone.length === 10 ? "text-emerald-600 font-semibold" : "text-[#64748B]"}`}>
+                    {phone.length}/10
+                  </span>
+                </div>
+                <div className="mt-1.5 flex h-12 items-center rounded-xl border border-[#E2E8F0] bg-white px-3.5 focus-within:border-[#0B63F6]">
                   <span className="pr-2 text-sm font-medium text-[#64748B]">+91</span>
-                  <input required inputMode="numeric" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="9876543210" className="w-full bg-transparent text-sm outline-none" />
+                  <input
+                    required
+                    inputMode="numeric"
+                    maxLength={10}
+                    pattern="[6-9][0-9]{9}"
+                    value={phone}
+                    onChange={(e) => handlePhoneChange(e.target.value)}
+                    placeholder="9876543210"
+                    className="w-full bg-transparent text-sm tracking-wide outline-none"
+                  />
                 </div>
               </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-[#0F172A]">Birth Month</label>
-                  <select value={birthMonth} onChange={(e) => setBirthMonth(e.target.value)} className="mt-1.5 h-11 w-full rounded-xl border border-[#E2E8F0] bg-white px-3 text-sm">
-                    <option value="">Optional</option>
-                    {["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"].map((m, i) => (
+
+              <div>
+                <label className="block text-xs font-semibold text-[#0F172A]">Birthday (For Special Birthday Treats)</label>
+                <div className="mt-1.5 grid grid-cols-2 gap-3">
+                  <select
+                    required
+                    value={birthMonth}
+                    onChange={(e) => setBirthMonth(e.target.value)}
+                    className="h-12 w-full rounded-xl border border-[#E2E8F0] bg-white px-3 text-sm outline-none focus:border-[#0B63F6]"
+                  >
+                    <option value="">Birth Month</option>
+                    {MONTHS.map((m, i) => (
                       <option key={m} value={i + 1}>{m}</option>
                     ))}
                   </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-[#0F172A]">Birth Day</label>
-                  <input type="number" min={1} max={31} value={birthDay} onChange={(e) => setBirthDay(e.target.value)} placeholder="Day" className="mt-1.5 h-11 w-full rounded-xl border border-[#E2E8F0] bg-white px-3 text-sm" />
+                  <select
+                    required
+                    value={birthDay}
+                    onChange={(e) => setBirthDay(e.target.value)}
+                    className="h-12 w-full rounded-xl border border-[#E2E8F0] bg-white px-3 text-sm outline-none focus:border-[#0B63F6]"
+                  >
+                    <option value="">Birth Day</option>
+                    {Array.from({ length: 31 }, (_, i) => i + 1).map((d) => (
+                      <option key={d} value={d}>{d}</option>
+                    ))}
+                  </select>
                 </div>
               </div>
+
               <button disabled={loading} type="submit" className="h-12 w-full rounded-xl bg-[#0B63F6] text-sm font-semibold text-white hover:bg-[#0952CC] disabled:opacity-60">
                 {loading ? "Unlocking..." : "Reveal My Reward"}
               </button>
               <p className="text-center text-[11px] text-[#64748B]">
-                Returning guests on Visit #2+ get guaranteed 6%–10% OFF and zero Better Luck Next Time.
+                No login required · Instant WhatsApp voucher · Valid 10 minutes
               </p>
             </form>
           </>

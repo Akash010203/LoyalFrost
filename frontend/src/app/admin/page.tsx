@@ -7,9 +7,19 @@ import Link from "next/link";
 import { QrCodeCanvas } from "@/components/QrCodeCanvas";
 import { createAdminStore, getAdminOverview, listAdminStores, updateAdminStore } from "@/lib/apiClient";
 
+import { ClerkSetupNotice } from "@/components/ClerkSetupNotice";
+import { isClerkConfigured } from "@/lib/clerkConfig";
+
 const ShopMapPicker = dynamic(() => import("@/components/ShopMapPicker").then((m) => m.ShopMapPicker), { ssr: false });
 
 export default function SuperAdminPage() {
+  if (!isClerkConfigured()) {
+    return <ClerkSetupNotice title="Agency Super-Admin (Clerk)" />;
+  }
+  return <SuperAdminWithClerk />;
+}
+
+function SuperAdminWithClerk() {
   const { getToken } = useAuth();
   const [overview, setOverview] = useState<any>(null);
   const [stores, setStores] = useState<any[]>([]);
