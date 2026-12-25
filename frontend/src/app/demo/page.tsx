@@ -44,11 +44,11 @@ export default function OneDayDemoPage() {
 
         <div className="lf-card-elevated rounded-3xl p-6">
           <span className="inline-block rounded-full bg-[#EFF6FF] px-3 py-1 text-[11px] font-semibold text-[#0B63F6]">
-            24-Hour Full Owner Trial
+            6-Hour Full Owner Trial
           </span>
-          <h1 className="mt-2 text-2xl font-bold text-[#0F172A]">Start Your 1-Day Demo</h1>
+          <h1 className="mt-2 text-2xl font-bold text-[#0F172A]">Start Your 6-Hour Free Trial</h1>
           <p className="mt-1 text-xs text-[#475569]">
-            Register 1 unique email (Clerk-verified lead) to test Owner Portal, 95/5 rewards, AI messaging, unique QR, and Cashier PIN for 24 hours.
+            Sign up with 1 unique email (Clerk-verified lead) to test every paid feature — Owner Portal, AI Messaging, Auto AI Retention, 95/5 rewards, Unique QR, and Cashier PIN — for 6 hours.
           </p>
 
           {error && <div className="mt-4 rounded-xl bg-rose-50 border border-rose-200 p-3 text-xs font-medium text-rose-700">{error}</div>}
@@ -80,12 +80,12 @@ export default function OneDayDemoPage() {
                 </select>
               </div>
               <button disabled={loading} type="submit" className="h-12 w-full rounded-xl bg-[#0B63F6] text-sm font-semibold text-white hover:bg-[#0952CC] disabled:opacity-60">
-                {loading ? "Creating 24-Hour Demo..." : "Launch 1-Day Demo Portal"}
+                {loading ? "Creating 6-Hour Trial..." : "Launch 6-Hour Owner Trial"}
               </button>
             </form>
           ) : (
             <div className="mt-5 space-y-4 rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-xs">
-              <p className="font-bold text-emerald-900">Your 1-Day Demo is Live!</p>
+              <p className="font-bold text-emerald-900">Your 6-Hour Full Trial is Live!</p>
               <p className="text-emerald-800">Shop: <b>{created.shop_name}</b> · Default Cashier PIN: <code className="font-mono font-bold">{created.default_cashier_pin}</code></p>
               <p className="font-mono text-[11px] text-emerald-700">Unique QR Token: {created.unique_qr_token}</p>
               <div className="flex flex-col gap-2">

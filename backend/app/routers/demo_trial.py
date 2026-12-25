@@ -10,7 +10,10 @@ from app.core.demo_state import DEMO_STORES, is_placeholder_supabase
 from app.core.security import hash_pin
 from app.core.supabase_client import get_supabase_client
 from app.services.industry_presets import get_industry_preset
+from app.services.owner_invite_service import lookup_clerk_user_id_by_email, send_owner_onboarding_email
 from app.services.phone_utils import normalize_indian_phone
+
+TRIAL_DURATION_HOURS = 6
 
 router = APIRouter(prefix="/api/v1/demo", tags=["1-Day Owner Trial Demo"])
 
@@ -36,15 +39,16 @@ class CreateTrialDemoRequest(BaseModel):
 
 
 @router.post("/start-1day-trial", status_code=status.HTTP_201_CREATED)
-def start_one_day_demo(payload: CreateTrialDemoRequest) -> Dict[str, Any]:
-    """Provision a 24-hour interactive demo store so prospective owners can test every feature."""
+async def start_one_day_demo(payload: CreateTrialDemoRequest) -> Dict[str, Any]:
+    """Provision a 6-hour full-feature trial store so prospective owners can log in and test every paid feature."""
     phone_e164 = normalize_indian_phone(payload.owner_phone)
     email_lower = payload.owner_email.strip().lower()
 
     slug_base = "".join(c if c.isalnum() else "-" for c in payload.shop_name.lower()).strip("-")[:32] or "demo-shop"
     slug = f"{slug_base}-demo-{secrets.token_hex(2)}"
     qr_token = secrets.token_hex(12)
-    expires_at = datetime.now(timezone.utc) + timedelta(hours=24)
+    expires_at = datetime.now(timezone.utc) + timedelta(hours=TRIAL_DURATION_HOURS)
+    resolved_clerk_id = await lookup_clerk_user_id_by_email(email_lower)
 
     raw_btype = payload.business_type.strip().lower()
     btype = raw_btype if raw_btype in VALID_BUSINESS_TYPES else "other"
@@ -91,6 +95,7 @@ def start_one_day_demo(payload: CreateTrialDemoRequest) -> Dict[str, Any]:
                 "avg_bill_value_inr": preset["avg_bill_value_inr"],
                 "monthly_message_cap": 100,
                 "owner_email": email_lower,
+                "clerk_user_id": resolved_clerk_id,
                 "owner_phone_e164": phone_e164,
                 "unique_qr_token": qr_token,
                 "whatsapp_sender_phone": None,
@@ -106,6 +111,7 @@ def start_one_day_demo(payload: CreateTrialDemoRequest) -> Dict[str, Any]:
                 "created_at": datetime.now(timezone.utc).isoformat(),
             },
         )
+        await send_owner_onboarding_email(email_lower, payload.shop_name.strip(), "1234")
         return {
             "store_id": demo_id,
             "slug": slug,
@@ -113,8 +119,8 @@ def start_one_day_demo(payload: CreateTrialDemoRequest) -> Dict[str, Any]:
             "unique_qr_token": qr_token,
             "default_cashier_pin": "1234",
             "trial_expires_at": expires_at.isoformat(),
-            "duration_hours": 24,
-            "message": "1-Day Owner Trial Demo activated! Sign in with your registered email via Clerk.",
+            "duration_hours": TRIAL_DURATION_HOURS,
+            "message": f"{TRIAL_DURATION_HOURS}-Hour Owner Trial activated! Sign in with your email via Clerk.",
         }
 
     sb = get_supabase_client()
@@ -138,7 +144,8 @@ def start_one_day_demo(payload: CreateTrialDemoRequest) -> Dict[str, Any]:
         "name": payload.shop_name.strip(),
         "business_type": btype,
         "custom_business_type": payload.business_type.strip() if btype == "other" else None,
-        "owner_email": email_lower,
+        "owner_email": owner_email_clean if False else email_lower,
+        "clerk_user_id": resolved_clerk_id,
         "owner_phone_e164": phone_e164,
         "unique_qr_token": qr_token,
         "capture_mode": "qr_scan",
@@ -164,6 +171,7 @@ def start_one_day_demo(payload: CreateTrialDemoRequest) -> Dict[str, Any]:
     }
     resp = sb.table("stores").insert(row).execute()
     created = resp.data[0]
+    await send_owner_onboarding_email(email_lower, created["name"], "1234")
     return {
         "store_id": created["id"],
         "slug": created["slug"],
@@ -171,6 +179,6 @@ def start_one_day_demo(payload: CreateTrialDemoRequest) -> Dict[str, Any]:
         "unique_qr_token": qr_token,
         "default_cashier_pin": "1234",
         "trial_expires_at": expires_at.isoformat(),
-        "duration_hours": 24,
-        "message": "1-Day Owner Trial Demo activated! Sign in with your registered email via Clerk.",
+        "duration_hours": TRIAL_DURATION_HOURS,
+        "message": f"{TRIAL_DURATION_HOURS}-Hour Owner Trial activated! Sign in with your email via Clerk.",
     }

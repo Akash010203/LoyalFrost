@@ -640,8 +640,8 @@ function OwnerDashboardView({
 
         {overview?.store?.is_trial_demo && (
           <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-medium text-amber-900">
-            <b>1-Day Trial Mode Active</b> · Trial expires{" "}
-            {overview.store.trial_expires_at ? new Date(overview.store.trial_expires_at).toLocaleString() : "in 24 hours"}.
+            <b>6-Hour Full Trial Active</b> · All paid features unlocked until{" "}
+            {overview.store.trial_expires_at ? new Date(overview.store.trial_expires_at).toLocaleString() : "in 6 hours"}.
           </div>
         )}
 

@@ -279,6 +279,26 @@ def _is_super_admin(user: Dict[str, Any]) -> bool:
     return bool(email and email in settings.super_admin_email_set)
 
 
+def _ensure_trial_not_expired(store: Dict[str, Any], is_admin: bool = False) -> Dict[str, Any]:
+    if is_admin or not store.get("is_trial_demo"):
+        return store
+    raw_exp = store.get("trial_expires_at")
+    if raw_exp:
+        exp_dt = (
+            raw_exp
+            if isinstance(raw_exp, datetime)
+            else datetime.fromisoformat(str(raw_exp).replace("Z", "+00:00"))
+        )
+        if exp_dt.tzinfo is None:
+            exp_dt = exp_dt.replace(tzinfo=timezone.utc)
+        if exp_dt < datetime.now(timezone.utc):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Your 6-hour free trial has expired. Contact your agency admin to activate your full plan.",
+            )
+    return store
+
+
 def get_owner_store(
     user: Dict[str, Any] = Depends(get_current_user),
     x_store_id: Optional[str] = Header(default=None, alias="X-Store-Id"),
@@ -308,17 +328,17 @@ def get_owner_store(
                 return override
         for ds in DEMO_STORES:
             if ds.get("clerk_user_id") == user_id:
-                return ds
+                return _ensure_trial_not_expired(ds, _is_super_admin(user))
         if email:
             for ds in DEMO_STORES:
                 if (ds.get("owner_email") or "").strip().lower() == email:
                     ds["clerk_user_id"] = user_id
-                    return ds
+                    return _ensure_trial_not_expired(ds, _is_super_admin(user))
         if phone:
             for ds in DEMO_STORES:
                 if (ds.get("owner_phone_e164") or "").strip() == phone:
                     ds["clerk_user_id"] = user_id
-                    return ds
+                    return _ensure_trial_not_expired(ds, _is_super_admin(user))
         if _is_super_admin(user) and DEMO_STORES:
             return DEMO_STORES[0]
         raise HTTPException(
@@ -336,7 +356,7 @@ def get_owner_store(
             override = sb.table("stores").select("*").eq("id", x_store_id).limit(1).execute()
             if override.data:
                 return override.data[0]
-        return store
+        return _ensure_trial_not_expired(store, _is_super_admin(user))
 
     # 2. Match 1 unique owner_email lead and permanently bind clerk_user_id
     if email:
@@ -352,7 +372,7 @@ def get_owner_store(
                 )
                 if updated.data:
                     store = updated.data[0]
-            return store
+            return _ensure_trial_not_expired(store, _is_super_admin(user))
 
     # 3. Legacy Supabase UUID owner_user_id fallback
     try:

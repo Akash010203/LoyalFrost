@@ -642,5 +642,29 @@ def test_owner_isolation_email_invite_and_cashier_email_login(monkeypatch):
     )
     assert red_exp.status_code == 410
 
+    # 7. 6-Hour full owner trial provisioning & automatic lock after 6 hours
+    with patch("app.routers.demo_trial.send_owner_onboarding_email", new_callable=AsyncMock) as mock_trial_invite:
+        mock_trial_invite.return_value = {"status": "sent_via_clerk", "detail": "ok"}
+        tr = client.post(
+            "/api/v1/demo/start-1day-trial",
+            json={
+                "shop_name": "Trial Espresso",
+                "owner_email": "trial6h@gmail.com",
+                "owner_phone": "9876543299",
+                "business_type": "cafe",
+            },
+        )
+        assert tr.status_code == 201
+        assert tr.json()["duration_hours"] == 6
+        trial_store = find_demo_store_by_slug(tr.json()["slug"])
+        assert trial_store is not None
+        assert get_owner_store({"user_id": "user_t6", "email": "trial6h@gmail.com", "phone": None, "claims": {}})["slug"] == tr.json()["slug"]
+        trial_store["trial_expires_at"] = (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()
+        try:
+            get_owner_store({"user_id": "user_t6", "email": "trial6h@gmail.com", "phone": None, "claims": {}})
+            assert False, "Expected 403 once 6-hour trial expires"
+        except HTTPException as exc:
+            assert exc.status_code == 403
+
 
 
