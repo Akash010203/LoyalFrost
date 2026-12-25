@@ -1,5 +1,6 @@
 import Link from "next/link";
 import Image from "next/image";
+import { LandingAuthControls } from "@/components/LandingAuthControls";
 
 export default function HomePage() {
   return (
@@ -26,12 +27,15 @@ export default function HomePage() {
             <Link href="/admin" className="rounded-md px-3 py-1.5 hover:text-[#0F172A]">Agency Admin</Link>
           </nav>
 
-          <Link
-            href="/c/brewhouse-cafe"
-            className="rounded-lg bg-[#0B63F6] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#0952CC] transition"
-          >
-            Try QR Demo
-          </Link>
+          <div className="flex items-center gap-2">
+            <LandingAuthControls />
+            <Link
+              href="/c/brewhouse-cafe"
+              className="rounded-lg bg-[#0B63F6] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#0952CC] transition"
+            >
+              Try QR Demo
+            </Link>
+          </div>
         </div>
       </header>
 

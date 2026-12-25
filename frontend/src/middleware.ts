@@ -1,14 +1,5 @@
-import { clerkMiddleware, createRouteMatcher } from "@clerk/nextjs/server";
+import { clerkMiddleware } from "@clerk/nextjs/server";
 import { NextResponse } from "next/server";
-
-// Public isolated routes: Home, 1-Day Demo, Customer QR Capture (/c/...), Cashier PIN (/redeem/...)
-const isPublicRoute = createRouteMatcher([
-  "/",
-  "/demo(.*)",
-  "/c/(.*)",
-  "/redeem/(.*)",
-  "/dashboard/login(.*)",
-]);
 
 const hasConfiguredClerkKeys = () => {
   const pk = process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY || "";
@@ -21,9 +12,13 @@ const hasConfiguredClerkKeys = () => {
   );
 };
 
-// Only protect /dashboard and /admin via Clerk; keep public & counter routes completely free of Clerk redirects
+// Protect /dashboard and /admin via Clerk; keep /, /demo, /c/..., /redeem/..., and /dashboard/login public
 const clerkHandler = clerkMiddleware(async (auth, req) => {
-  if (!isPublicRoute(req)) {
+  const pathname = req.nextUrl.pathname;
+  if (
+    pathname.startsWith("/admin") ||
+    (pathname.startsWith("/dashboard") && !pathname.startsWith("/dashboard/login"))
+  ) {
     await auth.protect();
   }
 });
@@ -36,5 +31,10 @@ export default function middleware(req: any, event: any) {
 }
 
 export const config = {
-  matcher: ["/dashboard(.*)", "/admin(.*)"],
+  matcher: [
+    "/dashboard",
+    "/dashboard/((?!login).*)",
+    "/admin(.*)",
+    "/__clerk/:path*",
+  ],
 };

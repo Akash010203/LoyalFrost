@@ -1,3 +1,4 @@
+import asyncio
 import csv
 import io
 import os
@@ -39,6 +40,7 @@ from app.services.ai_campaign_service import (
     generate_personalized_checkin_hook,
 )
 from app.services.coupon_service import generate_coupon_code
+from app.services.cloudinary_media import cloudinary_configured, upload_campaign_image as upload_to_cloudinary
 from app.services.discount_engine import SimulationStats, simulate_rolls
 from app.services.master_templates import render_master_template
 from app.services.phone_utils import mask_phone, normalize_indian_phone
@@ -885,8 +887,19 @@ async def upload_campaign_image(
             status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
             detail="Image must be under 4 MB for WhatsApp Cloud API delivery.",
         )
-    MEDIA_DIR.mkdir(parents=True, exist_ok=True)
     safe_name = f"{store['slug']}-{secrets.token_hex(8)}{ext}"
-    (MEDIA_DIR / safe_name).write_bytes(content)
-    image_url = str(request.url_for("get_uploaded_media", filename=safe_name))
+    settings = get_settings()
+    try:
+        use_cloudinary = cloudinary_configured(settings)
+    except ValueError:
+        raise HTTPException(status_code=503, detail="Cloudinary configuration is incomplete.")
+    if use_cloudinary:
+        try:
+            image_url = await asyncio.to_thread(upload_to_cloudinary, content, safe_name, settings)
+        except Exception:
+            raise HTTPException(status_code=502, detail="Cloudinary image upload failed.")
+    else:
+        MEDIA_DIR.mkdir(parents=True, exist_ok=True)
+        (MEDIA_DIR / safe_name).write_bytes(content)
+        image_url = str(request.url_for("get_uploaded_media", filename=safe_name))
     return {"image_url": image_url, "filename": safe_name, "content_type": ALLOWED_IMAGE_EXTS[ext]}

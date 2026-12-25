@@ -1,6 +1,6 @@
 "use client";
-import { useState } from "react";
-import { SignIn } from "@clerk/nextjs";
+import { Suspense, useState } from "react";
+import { SignIn, Show, UserButton } from "@clerk/nextjs";
 import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -19,7 +19,27 @@ export default function OwnerLoginPage() {
         <Link href="/" className="mb-6">
           <Image src="/assets/loyalfrost-logo-full.png" alt="LoyalFrost" width={160} height={36} className="h-8 w-auto" />
         </Link>
-        <SignIn routing="hash" forceRedirectUrl="/dashboard" />
+        <Suspense fallback={<div className="text-xs text-[#475569]">Loading sign-in...</div>}>
+          <Show when="signed-out">
+            <SignIn routing="hash" fallbackRedirectUrl="/dashboard" />
+          </Show>
+          <Show when="signed-in">
+            <div className="w-full max-w-sm lf-card-elevated rounded-3xl p-6 text-center space-y-4">
+              <div className="flex justify-center">
+                <UserButton />
+              </div>
+              <h1 className="text-lg font-bold text-[#0F172A]">You are signed in with Clerk</h1>
+              <div className="flex flex-col gap-2">
+                <Link href="/dashboard" className="inline-flex h-11 items-center justify-center rounded-xl bg-[#0B63F6] text-sm font-semibold text-white hover:bg-[#0952CC]">
+                  Open Owner Portal
+                </Link>
+                <Link href="/admin" className="inline-flex h-11 items-center justify-center rounded-xl border border-[#E2E8F0] bg-white text-xs font-semibold text-[#0F172A] hover:border-[#0B63F6]">
+                  Open Agency Admin
+                </Link>
+              </div>
+            </div>
+          </Show>
+        </Suspense>
       </div>
     );
   }

@@ -21,7 +21,7 @@ ALTER TABLE public.stores
   ADD COLUMN IF NOT EXISTS clerk_user_id TEXT UNIQUE,
   ADD COLUMN IF NOT EXISTS owner_email TEXT UNIQUE,
   ADD COLUMN IF NOT EXISTS owner_phone_e164 TEXT,
-  ADD COLUMN IF NOT EXISTS unique_qr_token TEXT UNIQUE DEFAULT encode(gen_random_bytes(12), 'hex'),
+  ADD COLUMN IF NOT EXISTS unique_qr_token TEXT UNIQUE DEFAULT encode(extensions.gen_random_bytes(12), 'hex'),
   ADD COLUMN IF NOT EXISTS whatsapp_sender_phone TEXT,
   ADD COLUMN IF NOT EXISTS whatsapp_phone_number_id TEXT,
   ADD COLUMN IF NOT EXISTS capture_mode capture_mode_enum NOT NULL DEFAULT 'qr_scan',
@@ -79,7 +79,7 @@ SET whatsapp_phone_id = whatsapp_phone_number_id
 WHERE whatsapp_phone_id IS NULL AND whatsapp_phone_number_id IS NOT NULL;
 
 -- Ensure every existing store has a unique QR token
-UPDATE public.stores SET unique_qr_token = encode(gen_random_bytes(12), 'hex') WHERE unique_qr_token IS NULL;
+UPDATE public.stores SET unique_qr_token = encode(extensions.gen_random_bytes(12), 'hex') WHERE unique_qr_token IS NULL;
 
 CREATE INDEX IF NOT EXISTS idx_stores_clerk_user ON public.stores(clerk_user_id);
 CREATE INDEX IF NOT EXISTS idx_stores_owner_email ON public.stores(owner_email);

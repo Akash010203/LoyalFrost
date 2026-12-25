@@ -6,7 +6,17 @@ from app.core.config import get_settings
 
 
 def is_placeholder_supabase() -> bool:
-    return "placeholder.supabase.co" in get_settings().supabase_url
+    settings = get_settings()
+    url = (settings.supabase_url or "").strip().lower()
+    srk = (settings.supabase_service_role_key or "").strip().lower()
+    return (
+        not url
+        or "placeholder.supabase.co" in url
+        or "your-project-ref.supabase.co" in url
+        or not srk
+        or "placeholder" in srk
+        or srk.startswith("your-supabase-")
+    )
 
 
 DEMO_STORES: List[Dict[str, Any]] = [

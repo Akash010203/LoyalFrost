@@ -13,6 +13,8 @@ Run in order in the Supabase SQL Editor:
 4. `supabase/migrations/004_master_saas_v2.sql`
 5. `supabase/migrations/005_auto_retention_media.sql`
 6. `supabase/migrations/006_three_gift_modes.sql`
+7. `supabase/migrations/007_supabase_rls_and_indexes.sql`
+8. `supabase/migrations/008_index_message_logs_customer.sql`
 
 ## Routes
 - `/` — Landing page, live QR hero card, and 1-Day Owner Trial CTA
@@ -23,6 +25,11 @@ Run in order in the Supabase SQL Editor:
 - `/admin` — Super-Admin Cockpit (Clerk `SUPER_ADMIN_EMAILS` when Clerk keys are configured; 4-digit Demo PIN `1234` while Clerk keys are pending)
 
 ## Quick Start
+
+### Cloudinary campaign images
+
+Set `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, and `CLOUDINARY_API_SECRET` in the backend environment. The owner dashboard's campaign image uploader then stores images in Cloudinary under `loyalfrost/campaigns` and uses the returned HTTPS URL for previews and WhatsApp delivery. PNG, JPEG, and WEBP uploads remain limited to 4 MB. When all three settings are blank, uploads use the existing local storage. Partial configuration returns an error.
+
 ### 1. Backend (FastAPI)
 ```bash
 cd backend

@@ -6,6 +6,7 @@ from typing import Any, Dict
 from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel, EmailStr, Field
 
+from app.core.demo_state import DEMO_STORES, is_placeholder_supabase
 from app.core.security import hash_pin
 from app.core.supabase_client import get_supabase_client
 from app.services.industry_presets import get_industry_preset
@@ -38,9 +39,85 @@ class CreateTrialDemoRequest(BaseModel):
 def start_one_day_demo(payload: CreateTrialDemoRequest) -> Dict[str, Any]:
     """Provision a 24-hour interactive demo store so prospective owners can test every feature."""
     phone_e164 = normalize_indian_phone(payload.owner_phone)
+    email_lower = payload.owner_email.strip().lower()
+
+    slug_base = "".join(c if c.isalnum() else "-" for c in payload.shop_name.lower()).strip("-")[:32] or "demo-shop"
+    slug = f"{slug_base}-demo-{secrets.token_hex(2)}"
+    qr_token = secrets.token_hex(12)
+    expires_at = datetime.now(timezone.utc) + timedelta(hours=24)
+
+    raw_btype = payload.business_type.strip().lower()
+    btype = raw_btype if raw_btype in VALID_BUSINESS_TYPES else "other"
+    preset = get_industry_preset(btype)
+
+    if is_placeholder_supabase():
+        if any((s.get("owner_email") or "").strip().lower() == email_lower for s in DEMO_STORES):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="This email is already registered with a LoyalFrost shop or trial.",
+            )
+        demo_id = f"demo-trial-{secrets.token_hex(4)}"
+        DEMO_STORES.insert(
+            0,
+            {
+                "id": demo_id,
+                "slug": slug,
+                "name": payload.shop_name.strip(),
+                "business_type": btype,
+                "custom_business_type": payload.business_type.strip() if btype == "other" else None,
+                "logo_url": None,
+                "brand_color": "#0B63F6",
+                "city": "Demo City",
+                "address": "24-Hour Trial Sandbox",
+                "lat": 12.9716,
+                "lng": 77.5946,
+                "google_review_url": None,
+                "offer_headline": preset["offer_headline"],
+                "offer_subtext": preset["offer_subtext"],
+                "min_discount": preset["min_discount"],
+                "max_discount": preset["max_discount"],
+                "safe_cap": preset["safe_cap"],
+                "safe_weight": 0.95,
+                "discount_mode": "weighted_default",
+                "gift_reward_mode": "weighted_custom",
+                "next_visit_reward_percent": 8,
+                "custom_reward_slots": [],
+                "daily_jackpot_limit": 1,
+                "coupon_expiry_minutes": 10,
+                "coupon_validity_days": 14,
+                "reminder_interval_days": preset["reminder_interval_days"],
+                "inactivity_trigger_days": preset["reminder_interval_days"],
+                "birthday_advance_days": 2,
+                "avg_bill_value_inr": preset["avg_bill_value_inr"],
+                "monthly_message_cap": 100,
+                "owner_email": email_lower,
+                "owner_phone_e164": phone_e164,
+                "unique_qr_token": qr_token,
+                "whatsapp_sender_phone": None,
+                "whatsapp_phone_number_id": None,
+                "capture_mode": "qr_scan",
+                "cashier_pin_hash": hash_pin("1234"),
+                "is_demo_mode": True,
+                "is_trial_demo": True,
+                "trial_expires_at": expires_at.isoformat(),
+                "subscription_end_date": (datetime.now(timezone.utc) + timedelta(days=1)).date().isoformat(),
+                "is_active": True,
+                "messages_this_month": 0,
+                "created_at": datetime.now(timezone.utc).isoformat(),
+            },
+        )
+        return {
+            "store_id": demo_id,
+            "slug": slug,
+            "shop_name": payload.shop_name.strip(),
+            "unique_qr_token": qr_token,
+            "default_cashier_pin": "1234",
+            "trial_expires_at": expires_at.isoformat(),
+            "duration_hours": 24,
+            "message": "1-Day Owner Trial Demo activated! Sign in with your registered email via Clerk.",
+        }
 
     sb = get_supabase_client()
-    email_lower = payload.owner_email.strip().lower()
 
     # Enforce 1 unique email = 1 store owner lead
     existing = (
@@ -55,15 +132,6 @@ def start_one_day_demo(payload: CreateTrialDemoRequest) -> Dict[str, Any]:
             status_code=status.HTTP_409_CONFLICT,
             detail="This email is already registered with a LoyalFrost shop or trial.",
         )
-
-    slug_base = "".join(c if c.isalnum() else "-" for c in payload.shop_name.lower()).strip("-")[:32] or "demo-shop"
-    slug = f"{slug_base}-demo-{secrets.token_hex(2)}"
-    qr_token = secrets.token_hex(12)
-    expires_at = datetime.now(timezone.utc) + timedelta(hours=24)
-
-    raw_btype = payload.business_type.strip().lower()
-    btype = raw_btype if raw_btype in VALID_BUSINESS_TYPES else "other"
-    preset = get_industry_preset(btype)
 
     row = {
         "slug": slug,

@@ -162,11 +162,32 @@ def test_ai_enhancer_and_cashier_pin_security():
     assert claims["store_id"] == "store-1"
 
 
-def test_fastapi_auth_guards_and_health():
+def _disable_clerk_for_demo_tests(monkeypatch):
+    from app.core.config import get_settings
+
+    monkeypatch.setenv("CLERK_JWKS_URL", "")
+    monkeypatch.setenv("CLERK_ISSUER", "")
+    monkeypatch.setenv("CLERK_SECRET_KEY", "")
+    get_settings.cache_clear()
+
+
+def test_fastapi_auth_guards_and_health(monkeypatch):
     from fastapi.testclient import TestClient
     from app.main import app
+    from app.core.config import get_settings
 
     client = TestClient(app)
+
+    # Verify Clerk active mode locks down demo-auth endpoints
+    monkeypatch.setenv("CLERK_ISSUER", "https://literate-grouper-7414.clerk.accounts.dev")
+    monkeypatch.setenv("CLERK_JWKS_URL", "https://literate-grouper-7414.clerk.accounts.dev/.well-known/jwks.json")
+    monkeypatch.setenv("CLERK_SECRET_KEY", "sk_test_dummy")
+    get_settings.cache_clear()
+    assert client.post("/api/v1/owner/demo-auth", json={"pin": "1234"}).status_code == 403
+    assert client.post("/api/v1/admin/demo-auth", json={"pin": "1234"}).status_code == 403
+
+    # Clear Clerk overrides to exercise demo-PIN paths when unconfigured
+    _disable_clerk_for_demo_tests(monkeypatch)
     health = client.get("/health")
     assert health.status_code == 200
     assert health.json()["status"] == "ok"
@@ -253,10 +274,12 @@ def test_fastapi_auth_guards_and_health():
     assert pdata["reminder_preview"]["image_url"] == "https://example.com/comeback.png"
 
 
-def test_three_gift_reward_modes():
+def test_three_gift_reward_modes(monkeypatch):
     from fastapi.testclient import TestClient
     from app.main import app
     from app.services.discount_engine import roll_weighted_discount
+
+    _disable_clerk_for_demo_tests(monkeypatch)
 
     slots_with_bl = [
         {"label": "Better Luck Next Time", "discount_percent": 0, "weight": 100, "is_jackpot": False, "is_better_luck": True}

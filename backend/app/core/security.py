@@ -10,7 +10,12 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jose import JWTError, jwt as jose_jwt
 
 from app.core.config import get_settings
-from app.core.demo_state import find_demo_store_by_slug, is_placeholder_supabase
+from app.core.demo_state import (
+    DEMO_STORES,
+    find_demo_store_by_id,
+    find_demo_store_by_slug,
+    is_placeholder_supabase,
+)
 from app.core.supabase_client import get_supabase_client
 
 bearer_scheme = HTTPBearer(auto_error=False)
@@ -103,15 +108,15 @@ def verify_cashier_token(token: str, expected_slug: str) -> Dict[str, Any]:
     return payload
 
 
-def _lookup_clerk_user_email(user_id: str) -> Optional[str]:
-    """Fetch primary email from Clerk Backend API when Clerk JWT omits email claim."""
+def _lookup_clerk_user_profile(user_id: str) -> Dict[str, Optional[str]]:
+    """Fetch primary email & phone from Clerk Backend API when Clerk JWT omits them."""
     cached = _clerk_email_cache.get(user_id)
     if cached and cached["expires_at"] > datetime.now(timezone.utc):
-        return cached["email"]
+        return {"email": cached.get("email"), "phone": cached.get("phone")}
 
     settings = get_settings()
     if not settings.clerk_secret_key:
-        return None
+        return {"email": None, "phone": None}
     try:
         resp = httpx.get(
             f"https://api.clerk.com/v1/users/{user_id}",
@@ -119,7 +124,7 @@ def _lookup_clerk_user_email(user_id: str) -> Optional[str]:
             timeout=6.0,
         )
         if resp.status_code != 200:
-            return None
+            return {"email": None, "phone": None}
         data = resp.json()
         primary_id = data.get("primary_email_address_id")
         emails = data.get("email_addresses") or []
@@ -130,14 +135,26 @@ def _lookup_clerk_user_email(user_id: str) -> Optional[str]:
                 break
         if not email and emails:
             email = (emails[0].get("email_address") or "").strip().lower() or None
-        if email:
+
+        primary_phone_id = data.get("primary_phone_number_id")
+        phones = data.get("phone_numbers") or []
+        phone = None
+        for item in phones:
+            if item.get("id") == primary_phone_id and item.get("phone_number"):
+                phone = item["phone_number"].strip()
+                break
+        if not phone and phones:
+            phone = (phones[0].get("phone_number") or "").strip() or None
+
+        if email or phone:
             _clerk_email_cache[user_id] = {
                 "email": email,
+                "phone": phone,
                 "expires_at": datetime.now(timezone.utc) + timedelta(minutes=15),
             }
-        return email
+        return {"email": email, "phone": phone}
     except Exception:
-        return None
+        return {"email": None, "phone": None}
 
 
 def decode_auth_jwt(token: str) -> Dict[str, Any]:
@@ -243,11 +260,15 @@ def get_current_user(
             detail="Token missing user subject.",
         )
     email = payload.get("email") or payload.get("primary_email")
-    if not email and str(user_id).startswith("user_"):
-        email = _lookup_clerk_user_email(str(user_id))
+    phone = payload.get("phone_number")
+    if (not email or not phone) and str(user_id).startswith("user_"):
+        profile = _lookup_clerk_user_profile(str(user_id))
+        email = email or profile.get("email")
+        phone = phone or profile.get("phone")
     return {
         "user_id": str(user_id),
         "email": str(email).strip().lower() if email else None,
+        "phone": str(phone).strip() if phone else None,
         "claims": payload,
     }
 
@@ -264,6 +285,14 @@ def _is_super_admin(user: Dict[str, Any]) -> bool:
 
     meta = claims.get("public_metadata") or claims.get("metadata") or {}
     if isinstance(meta, dict) and meta.get("role") == "super_admin":
+        return True
+
+    # In local placeholder-Supabase dev sandbox, allow signed-in Clerk account if custom SUPER_ADMIN_EMAILS isn't configured yet
+    if (
+        is_placeholder_supabase()
+        and settings.app_env == "development"
+        and settings.super_admin_email_set <= {"admin@loyalfrost.in"}
+    ):
         return True
 
     # Legacy Supabase admin_users table check (only if user_id is a valid UUID)
@@ -296,20 +325,38 @@ def get_owner_store(
     5. Demo-owner fallback (only when Clerk is not configured yet)
     """
     settings = get_settings()
-    if user.get("user_id") == "demo-owner":
-        slug = (user.get("claims") or {}).get("store_slug") or "brewhouse-cafe"
-        if is_placeholder_supabase():
+    user_id = user["user_id"]
+    email = user.get("email")
+    phone = user.get("phone")
+
+    if is_placeholder_supabase():
+        if user_id == "demo-owner":
+            slug = (user.get("claims") or {}).get("store_slug") or "brewhouse-cafe"
             demo_store = find_demo_store_by_slug(slug)
             if demo_store:
                 return demo_store
-        sb = get_supabase_client()
-        demo_resp = sb.table("stores").select("*").eq("slug", slug).limit(1).execute()
-        if demo_resp.data:
-            return demo_resp.data[0]
+        if x_store_id and _is_super_admin(user):
+            override = find_demo_store_by_id(x_store_id)
+            if override:
+                return override
+        for ds in DEMO_STORES:
+            if ds.get("clerk_user_id") == user_id:
+                return ds
+        if email:
+            for ds in DEMO_STORES:
+                if (ds.get("owner_email") or "").strip().lower() == email:
+                    ds["clerk_user_id"] = user_id
+                    return ds
+        if phone:
+            for ds in DEMO_STORES:
+                if (ds.get("owner_phone_e164") or "").strip() == phone:
+                    ds["clerk_user_id"] = user_id
+                    return ds
+        if DEMO_STORES:
+            DEMO_STORES[0].setdefault("clerk_user_id", user_id)
+            return DEMO_STORES[0]
 
     sb = get_supabase_client()
-    user_id = user["user_id"]
-    email = user.get("email")
 
     # 1. Bound Clerk user ID
     resp = sb.table("stores").select("*").eq("clerk_user_id", user_id).limit(1).execute()

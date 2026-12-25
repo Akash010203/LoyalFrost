@@ -325,7 +325,7 @@ VALUES
         2,
         450,
         1000,
-        crypt('1234', gen_salt('bf', 10)),
+        extensions.crypt('1234', extensions.gen_salt('bf', 10)),
         true,
         true
     ),
@@ -348,7 +348,7 @@ VALUES
         3,
         2800,
         800,
-        crypt('1234', gen_salt('bf', 10)),
+        extensions.crypt('1234', extensions.gen_salt('bf', 10)),
         true,
         true
     ),
@@ -371,7 +371,7 @@ VALUES
         2,
         1400,
         1000,
-        crypt('1234', gen_salt('bf', 10)),
+        extensions.crypt('1234', extensions.gen_salt('bf', 10)),
         true,
         true
     )

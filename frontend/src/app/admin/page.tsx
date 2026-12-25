@@ -1,6 +1,6 @@
 "use client";
-import { ReactNode, useCallback, useEffect, useState } from "react";
-import { useAuth, UserButton } from "@clerk/nextjs";
+import { ReactNode, Suspense, useCallback, useEffect, useState } from "react";
+import { useAuth, UserButton, SignIn } from "@clerk/nextjs";
 import dynamic from "next/dynamic";
 import Image from "next/image";
 import Link from "next/link";
@@ -24,8 +24,27 @@ export default function SuperAdminPage() {
 }
 
 function SuperAdminWithClerk() {
-  const { getToken } = useAuth();
+  const { isLoaded, isSignedIn, getToken } = useAuth();
   const stableGetToken = useCallback(() => getToken(), [getToken]);
+
+  if (!isLoaded) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#F6F8FB] text-sm text-[#475569]">
+        Loading Clerk session...
+      </div>
+    );
+  }
+
+  if (!isSignedIn) {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center bg-[#F6F8FB] px-4 py-8">
+        <Suspense fallback={<div className="text-xs text-[#475569]">Loading sign-in...</div>}>
+          <SignIn routing="hash" fallbackRedirectUrl="/admin" />
+        </Suspense>
+      </div>
+    );
+  }
+
   return (
     <SuperAdminView
       getAuthToken={stableGetToken}
