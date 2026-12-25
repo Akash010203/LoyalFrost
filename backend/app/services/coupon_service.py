@@ -1,5 +1,6 @@
 import re
 import secrets
+from decimal import Decimal, ROUND_HALF_UP
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional
 from zoneinfo import ZoneInfo
@@ -224,16 +225,26 @@ def compute_bill_discount(
     """Compute exact discount_amount_inr and final_payable_inr for cashier billing math."""
     if bill_amount_inr is None or bill_amount_inr <= 0:
         return {"discount_amount_inr": None, "final_payable_inr": None}
-    bill = round(float(bill_amount_inr), 2)
-    if min_bill_inr and bill < float(min_bill_inr):
-        return {"discount_amount_inr": 0.0, "final_payable_inr": bill}
-    discount = 0.0
+
+    cent = Decimal("0.01")
+    bill = Decimal(str(bill_amount_inr)).quantize(cent, rounding=ROUND_HALF_UP)
+    minimum = Decimal(str(min_bill_inr))
+    if minimum > 0 and bill < minimum:
+        return {"discount_amount_inr": 0.0, "final_payable_inr": float(bill)}
+
+    discount = Decimal("0")
     if reward_type == "flat_gift_card" and flat_amount_inr:
-        discount = min(bill, float(flat_amount_inr))
+        discount = min(bill, Decimal(str(flat_amount_inr)))
     elif reward_type == "percent_discount" and discount_percent:
-        discount = round((bill * float(discount_percent)) / 100.0, 2)
-    final_payable = round(max(0.0, bill - discount), 2)
-    return {"discount_amount_inr": round(discount, 2), "final_payable_inr": final_payable}
+        discount = (bill * Decimal(str(discount_percent)) / Decimal("100")).quantize(
+            cent, rounding=ROUND_HALF_UP
+        )
+    final_payable = max(Decimal("0"), bill - discount).quantize(cent, rounding=ROUND_HALF_UP)
+    discount = discount.quantize(cent, rounding=ROUND_HALF_UP)
+    return {
+        "discount_amount_inr": float(discount),
+        "final_payable_inr": float(final_payable),
+    }
 
 
 def redeem_coupon_atomic(
@@ -291,8 +302,15 @@ def redeem_coupon_atomic(
             detail="This coupon has expired.",
         )
 
+    cent = Decimal("0.01")
+    normalized_bill: Optional[float] = None
+    if bill_amount_inr is not None:
+        normalized_bill = float(
+            Decimal(str(bill_amount_inr)).quantize(cent, rounding=ROUND_HALF_UP)
+        )
+
     min_bill = int(coupon.get("min_bill_inr") or 0)
-    if bill_amount_inr is not None and min_bill > 0 and bill_amount_inr < min_bill:
+    if normalized_bill is not None and min_bill > 0 and normalized_bill < min_bill:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=f"Minimum bill amount of ₹{min_bill} is required for this voucher.",
@@ -300,7 +318,7 @@ def redeem_coupon_atomic(
 
     bill_math = compute_bill_discount(
         reward_type=coupon.get("reward_type") or "percent_discount",
-        bill_amount_inr=bill_amount_inr,
+        bill_amount_inr=normalized_bill,
         discount_percent=coupon.get("discount_percent"),
         flat_amount_inr=coupon.get("flat_amount_inr"),
         min_bill_inr=min_bill,
@@ -313,7 +331,7 @@ def redeem_coupon_atomic(
             {
                 "is_redeemed": True,
                 "redeemed_at": now_iso,
-                "bill_amount_inr": bill_amount_inr,
+                "bill_amount_inr": normalized_bill,
                 "discount_amount_inr": bill_math["discount_amount_inr"],
                 "final_payable_inr": bill_math["final_payable_inr"],
             }

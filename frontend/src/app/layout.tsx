@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { Inter } from "next/font/google";
 import { ClerkProvider } from "@clerk/nextjs";
 import { isClerkConfigured } from "@/lib/clerkConfig";
@@ -9,6 +9,14 @@ const inter = Inter({ subsets: ["latin"], weight: ["400", "500", "600", "700"] }
 export const metadata: Metadata = {
   title: "LoyalFrost — Local Shop Loyalty & WhatsApp Retention",
   description: "QR-to-WhatsApp loyalty, weighted rewards, and automated retention for local shops.",
+};
+
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  maximumScale: 1,
+  viewportFit: "cover",
+  themeColor: "#F6F8FB",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

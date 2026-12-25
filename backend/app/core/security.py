@@ -275,41 +275,8 @@ def get_current_user(
 
 def _is_super_admin(user: Dict[str, Any]) -> bool:
     settings = get_settings()
-    claims = user.get("claims") or {}
-    if claims.get("role") == "demo_admin" and not settings.effective_clerk_jwks_url:
-        return True
-
     email = (user.get("email") or "").strip().lower()
-    if email and email in settings.super_admin_email_set:
-        return True
-
-    meta = claims.get("public_metadata") or claims.get("metadata") or {}
-    if isinstance(meta, dict) and meta.get("role") == "super_admin":
-        return True
-
-    # In local placeholder-Supabase dev sandbox, allow signed-in Clerk account if custom SUPER_ADMIN_EMAILS isn't configured yet
-    if (
-        is_placeholder_supabase()
-        and settings.app_env == "development"
-        and settings.super_admin_email_set <= {"admin@loyalfrost.in"}
-    ):
-        return True
-
-    # Legacy Supabase admin_users table check (only if user_id is a valid UUID)
-    try:
-        uuid.UUID(user["user_id"])
-    except ValueError:
-        return False
-
-    sb = get_supabase_client()
-    resp = (
-        sb.table("admin_users")
-        .select("user_id, role")
-        .eq("user_id", user["user_id"])
-        .limit(1)
-        .execute()
-    )
-    return bool(resp.data)
+    return bool(email and email in settings.super_admin_email_set)
 
 
 def get_owner_store(
@@ -352,9 +319,12 @@ def get_owner_store(
                 if (ds.get("owner_phone_e164") or "").strip() == phone:
                     ds["clerk_user_id"] = user_id
                     return ds
-        if DEMO_STORES:
-            DEMO_STORES[0].setdefault("clerk_user_id", user_id)
+        if _is_super_admin(user) and DEMO_STORES:
             return DEMO_STORES[0]
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No store associated with this Clerk email. Ask your agency admin to onboard your shop or start a 1-day demo.",
+        )
 
     sb = get_supabase_client()
 
@@ -412,7 +382,7 @@ def get_owner_store(
 
 
 def require_super_admin(user: Dict[str, Any] = Depends(get_current_user)) -> Dict[str, Any]:
-    """Guard for agency super-admin endpoints via SUPER_ADMIN_EMAILS or admin_users role."""
+    """Guard agency super-admin endpoints using the configured email allowlist."""
     if not _is_super_admin(user):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,

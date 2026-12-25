@@ -625,11 +625,13 @@ def add_authorized_cashier(
 ):
     phone_e164 = normalize_indian_phone(payload.phone)
     if is_placeholder_supabase():
+        clean_email = payload.email.strip().lower() if payload.email else None
         row = {
             "id": f"demo-staff-{secrets.token_hex(4)}",
             "store_id": store["id"],
             "name": payload.name.strip(),
             "phone_e164": phone_e164,
+            "email": clean_email,
             "role": payload.role.strip() or "Cashier",
             "is_active": True,
             "created_at": datetime.now(timezone.utc).isoformat(),
@@ -637,6 +639,7 @@ def add_authorized_cashier(
         DEMO_STAFF.insert(0, row)
         return row
     sb = get_supabase_client()
+    clean_email = payload.email.strip().lower() if payload.email else None
     resp = (
         sb.table("store_cashiers")
         .upsert(
@@ -644,6 +647,7 @@ def add_authorized_cashier(
                 "store_id": store["id"],
                 "name": payload.name.strip(),
                 "phone_e164": phone_e164,
+                "email": clean_email,
                 "role": payload.role.strip() or "Cashier",
                 "is_active": True,
             },
@@ -720,11 +724,13 @@ def get_cashier_invite(
         staff = resp.data[0]
     if not staff.get("is_active", True):
         raise HTTPException(status_code=403, detail="Cashier staff member is currently paused.")
-    cashier_url = f"{frontend_url.rstrip('/')}/redeem/{store['slug']}"
+    cashier_url = f"{frontend_url.rstrip('/')}/redeem"
+    owner_hint = f"Owner Email: {store['owner_email']}\n" if store.get("owner_email") else ""
     message_text = (
         f"Hi {staff['name']}, you are authorized as {staff['role']} for {store['name']} on LoyalFrost.\n"
-        f"Cashier Screen: {cashier_url}\n"
-        f"Enter the store's active Cashier PIN (shared securely by the owner) to verify vouchers and calculate bills."
+        f"Cashier Login: {cashier_url}\n"
+        f"{owner_hint}"
+        f"Type the Owner Email above and enter the store's active Cashier PIN (shared by the owner) to verify vouchers and calculate bills."
     )
     digits = staff["phone_e164"].replace("+", "")
     return CashierInviteResponse(

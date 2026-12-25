@@ -1,15 +1,17 @@
 "use client";
 import { ReactNode, Suspense, useCallback, useEffect, useState } from "react";
-import { useAuth, UserButton, SignIn } from "@clerk/nextjs";
+import { useAuth, useUser, UserButton, SignIn } from "@clerk/nextjs";
 import dynamic from "next/dynamic";
 import Image from "next/image";
 import Link from "next/link";
 import { QrCodeCanvas } from "@/components/QrCodeCanvas";
+import { ClerkSetupNotice } from "@/components/ClerkSetupNotice";
 import {
-  adminDemoAuth,
   createAdminStore,
+  deleteAdminStore,
   getAdminOverview,
   listAdminStores,
+  sendAdminOwnerInvite,
   updateAdminStore,
 } from "@/lib/apiClient";
 import { isClerkConfigured } from "@/lib/clerkConfig";
@@ -18,16 +20,25 @@ const ShopMapPicker = dynamic(() => import("@/components/ShopMapPicker").then((m
 
 export default function SuperAdminPage() {
   if (!isClerkConfigured()) {
-    return <SuperAdminDemoGate />;
+    return <ClerkSetupNotice title="Super Admin sign-in must be configured" />;
   }
   return <SuperAdminWithClerk />;
 }
 
+const ALLOWED_SUPER_ADMIN_EMAILS = (
+  process.env.NEXT_PUBLIC_SUPER_ADMIN_EMAILS ||
+  "akashupadhyay0303@gmail.com,akashupadhyay010203@gmail.com"
+)
+  .split(",")
+  .map((e) => e.trim().toLowerCase())
+  .filter(Boolean);
+
 function SuperAdminWithClerk() {
   const { isLoaded, isSignedIn, getToken } = useAuth();
+  const { isLoaded: userLoaded, user } = useUser();
   const stableGetToken = useCallback(() => getToken(), [getToken]);
 
-  if (!isLoaded) {
+  if (!isLoaded || !userLoaded) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-[#F6F8FB] text-sm text-[#475569]">
         Loading Clerk session...
@@ -45,99 +56,31 @@ function SuperAdminWithClerk() {
     );
   }
 
-  return (
-    <SuperAdminView
-      getAuthToken={stableGetToken}
-      badgeLabel="Super Admin"
-      authControl={<UserButton />}
-    />
-  );
-}
+  const userEmail = (user?.primaryEmailAddress?.emailAddress || "").trim().toLowerCase();
+  const isAllowedAdmin = Boolean(userEmail && ALLOWED_SUPER_ADMIN_EMAILS.includes(userEmail));
 
-function SuperAdminDemoGate() {
-  const [demoToken, setDemoToken] = useState<string | null>(null);
-  const [pin, setPin] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
-
-  useEffect(() => {
-    const saved = sessionStorage.getItem("lf_demo_admin_token");
-    if (saved) setDemoToken(saved);
-  }, []);
-
-  const unlockWithPin = async (pinValue: string) => {
-    if (pinValue.length !== 4) return;
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await adminDemoAuth(pinValue);
-      sessionStorage.setItem("lf_demo_admin_token", res.access_token);
-      setDemoToken(res.access_token);
-    } catch (err: any) {
-      setError(err.message || "Incorrect 4-digit Admin Demo PIN.");
-      setPin("");
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handlePinDigit = (digit: string) => {
-    setError(null);
-    const next = (pin + digit).slice(0, 4);
-    setPin(next);
-    if (next.length === 4) {
-      unlockWithPin(next);
-    }
-  };
-
-  const getDemoToken = useCallback(async () => demoToken, [demoToken]);
-
-  if (!demoToken) {
+  if (!isAllowedAdmin) {
     return (
       <div className="flex min-h-screen flex-col items-center justify-center bg-[#F6F8FB] px-4 py-8">
-        <Link href="/" className="mb-6">
-          <Image src="/assets/loyalfrost-logo-full.png" alt="LoyalFrost" width={160} height={36} className="h-8 w-auto" />
-        </Link>
-        <div className="w-full max-w-sm lf-card-elevated rounded-3xl p-6 text-center space-y-4">
-          <div>
-            <span className="inline-block rounded-full bg-[#0F172A] px-3 py-1 text-[11px] font-semibold text-white">
-              Super Admin Demo Mode (Clerk Pending)
-            </span>
-            <h1 className="mt-2 text-xl font-bold text-[#0F172A]">Agency Admin 4-Digit PIN</h1>
-            <p className="mt-1 text-xs text-[#475569]">
-              Demo 4-Digit Admin PIN: <code className="rounded bg-[#EFF6FF] px-1.5 py-0.5 font-mono font-bold text-[#0B63F6]">1234</code>
-            </p>
+        <div className="w-full max-w-md lf-card-elevated rounded-3xl p-6 text-center space-y-4">
+          <div className="flex justify-center">
+            <UserButton />
           </div>
-          {error && <p className="rounded-lg bg-rose-50 p-2 text-xs font-medium text-rose-700">{error}</p>}
-          <div className="flex justify-center gap-3 py-1">
-            {[0, 1, 2, 3].map((i) => (
-              <div
-                key={i}
-                className={`h-3.5 w-3.5 rounded-full border-2 ${
-                  pin.length > i ? "border-[#0B63F6] bg-[#0B63F6]" : "border-slate-300 bg-white"
-                }`}
-              />
-            ))}
+          <span className="inline-block rounded-full bg-rose-50 px-3 py-1 text-[11px] font-semibold text-rose-700">
+            Access Restricted
+          </span>
+          <h1 className="text-xl font-bold text-[#0F172A]">Super Admin Only</h1>
+          <p className="text-xs text-[#475569]">
+            Signed in as <code className="font-mono font-semibold text-[#0F172A]">{userEmail || "unknown"}</code>. Only authorized Super Admin accounts can open this portal.
+          </p>
+          <div className="flex gap-2 pt-2">
+            <Link href="/dashboard" className="flex-1 inline-flex h-11 items-center justify-center rounded-xl bg-[#0B63F6] text-xs font-semibold text-white hover:bg-[#0952CC]">
+              Go to Owner Portal
+            </Link>
+            <Link href="/" className="flex-1 inline-flex h-11 items-center justify-center rounded-xl border border-[#E2E8F0] bg-white text-xs font-semibold text-[#0F172A]">
+              Home
+            </Link>
           </div>
-          <div className="grid grid-cols-3 gap-2.5">
-            {["1","2","3","4","5","6","7","8","9","clr","0","del"].map((k, idx) =>
-              k === "clr" ? (
-                <button key={idx} type="button" onClick={() => setPin("")} className="h-14 rounded-xl border border-[#E2E8F0] bg-[#F6F8FB] text-xs font-semibold text-[#475569]">Clear</button>
-              ) : k === "del" ? (
-                <button key={idx} type="button" onClick={() => setPin((p) => p.slice(0, -1))} className="h-14 rounded-xl border border-[#E2E8F0] bg-[#F6F8FB] text-sm font-semibold">⌫</button>
-              ) : (
-                <button key={idx} type="button" onClick={() => handlePinDigit(k)} className="h-14 rounded-xl border border-[#E2E8F0] bg-white text-lg font-semibold hover:border-[#0B63F6]">{k}</button>
-              )
-            )}
-          </div>
-          <button
-            type="button"
-            disabled={loading}
-            onClick={() => unlockWithPin("1234")}
-            className="h-11 w-full rounded-xl bg-[#0F172A] text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
-          >
-            {loading ? "Unlocking..." : "Quick Unlock with Demo PIN (1234)"}
-          </button>
         </div>
       </div>
     );
@@ -145,21 +88,9 @@ function SuperAdminDemoGate() {
 
   return (
     <SuperAdminView
-      getAuthToken={getDemoToken}
-      badgeLabel="Super Admin Demo (PIN: 1234)"
-      authControl={
-        <button
-          type="button"
-          onClick={() => {
-            sessionStorage.removeItem("lf_demo_admin_token");
-            setDemoToken(null);
-            setPin("");
-          }}
-          className="rounded-lg border border-[#E2E8F0] bg-[#F6F8FB] px-3 py-1.5 text-xs font-semibold text-[#0F172A]"
-        >
-          Lock Demo
-        </button>
-      }
+      getAuthToken={stableGetToken}
+      badgeLabel="Super Admin"
+      authControl={<UserButton />}
     />
   );
 }
@@ -238,7 +169,9 @@ function SuperAdminView({
       setName("");
       setOwnerEmail("");
       setOwnerPhone("");
-      setToast(`Created ${created.name} with unique QR & ${captureMode} mode.`);
+      setToast(
+        created.owner_invite_detail || `Created ${created.name} with unique QR & ${captureMode} mode.`
+      );
     } catch (err: any) {
       setToast(err.message || "Could not create shop.");
     }
@@ -295,6 +228,32 @@ function SuperAdminView({
     setToast(`Updated ${s.name} subscription end date to ${nextDate}.`);
   };
 
+  const handleSendInvite = async (s: any) => {
+    const token = await getAuthToken();
+    if (!token) return;
+    try {
+      const res = await sendAdminOwnerInvite(token, s.id);
+      setToast(res.detail);
+    } catch (err: any) {
+      setToast(err.message || "Could not send owner invite.");
+    }
+  };
+
+  const handleDeleteStore = async (s: any) => {
+    if (typeof window !== "undefined" && !window.confirm(`Delete "${s.name}" (/${s.slug}) permanently?`)) {
+      return;
+    }
+    const token = await getAuthToken();
+    if (!token) return;
+    try {
+      await deleteAdminStore(token, s.id);
+      setStores((prev) => prev.filter((x) => x.id !== s.id));
+      setToast(`Deleted ${s.name}.`);
+    } catch (err: any) {
+      setToast(err.message || "Could not delete shop.");
+    }
+  };
+
   const origin = typeof window !== "undefined" ? window.location.origin : "https://app.loyalfrost.in";
 
   return (
@@ -304,6 +263,12 @@ function SuperAdminView({
           <Link href="/">
             <Image src="/assets/loyalfrost-logo-full.png" alt="LoyalFrost" width={140} height={32} className="h-7 w-auto" />
           </Link>
+          <nav className="hidden md:flex items-center gap-1 rounded-lg bg-[#F6F8FB] p-1 border border-[#E2E8F0] text-xs font-medium text-[#475569]">
+            <Link href="/" className="rounded-md px-3 py-1.5 hover:text-[#0F172A]">Home</Link>
+            <Link href="/admin" className="rounded-md bg-white px-3 py-1.5 font-semibold text-[#0F172A] shadow-sm">Agency Admin</Link>
+            <Link href="/dashboard" className="rounded-md px-3 py-1.5 hover:text-[#0F172A]">Owner Portal</Link>
+            <Link href="/redeem" className="rounded-md px-3 py-1.5 hover:text-[#0F172A]">Cashier</Link>
+          </nav>
           <div className="flex items-center gap-3">
             <span className="rounded-full bg-[#0F172A] px-3 py-1 text-[11px] font-semibold text-white">{badgeLabel}</span>
             {authControl}
@@ -454,8 +419,17 @@ function SuperAdminView({
                   <button type="button" onClick={() => setQrModalStore(s)} className="rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 font-semibold">
                     Share QR
                   </button>
+                  {s.owner_email && (
+                    <button type="button" onClick={() => handleSendInvite(s)} className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 font-semibold text-emerald-800">
+                      Email Owner Invite
+                    </button>
+                  )}
+                  <Link href={`/dashboard?storeId=${s.id}`} className="rounded-lg bg-[#0F172A] px-3 py-1.5 font-semibold text-white hover:bg-slate-800">Owner Portal</Link>
                   <Link href={`/c/${s.slug}?qr=${s.unique_qr_token || ""}`} className="rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 font-semibold">Open QR</Link>
                   <Link href={`/redeem/${s.slug}`} className="rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 font-semibold">Cashier</Link>
+                  <button type="button" onClick={() => handleDeleteStore(s)} className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 font-semibold text-rose-700 hover:bg-rose-100">
+                    Delete
+                  </button>
                 </div>
               </div>
             ))}

@@ -22,7 +22,7 @@ class Settings(BaseSettings):
     clerk_jwks_url: str = ""
     clerk_issuer: str = ""
     clerk_secret_key: str = ""
-    super_admin_emails: str = ""
+    super_admin_emails: str = "akashupadhyay0303@gmail.com,akashupadhyay010203@gmail.com"
 
     cashier_jwt_secret: str = "dev-cashier-secret-change-in-prod"
     cron_secret: str = "dev-cron-secret-change-in-prod"
@@ -37,6 +37,12 @@ class Settings(BaseSettings):
     cloudinary_cloud_name: str = ""
     cloudinary_api_key: str = ""
     cloudinary_api_secret: str = ""
+
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_user: str = ""
+    smtp_password: str = ""
+    smtp_from_email: str = ""
 
     enable_internal_scheduler: bool = True
 

@@ -1,5 +1,6 @@
 "use client";
 import { ReactNode, Suspense, useCallback, useEffect, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import { useAuth, UserButton, SignIn } from "@clerk/nextjs";
 import Image from "next/image";
 import Link from "next/link";
@@ -68,11 +69,13 @@ function OwnerDashboardWithClerk() {
   }
 
   return (
-    <OwnerDashboardView
-      getAuthToken={stableGetToken}
-      badgeLabel="Owner Portal · Clerk Verified"
-      authControl={<UserButton />}
-    />
+    <Suspense fallback={<div className="flex min-h-screen items-center justify-center bg-[#F6F8FB] text-sm text-[#475569]">Loading Owner Portal...</div>}>
+      <OwnerDashboardView
+        getAuthToken={stableGetToken}
+        badgeLabel="Owner Portal · Clerk Verified"
+        authControl={<UserButton />}
+      />
+    </Suspense>
   );
 }
 
@@ -195,6 +198,8 @@ function OwnerDashboardView({
   badgeLabel: string;
   authControl: ReactNode;
 }) {
+  const searchParams = useSearchParams();
+  const adminStoreId = searchParams.get("storeId");
   const [tab, setTab] = useState<"overview" | "messaging" | "autopilot" | "rewards" | "standee" | "cashiers" | "customers">("overview");
   const [overview, setOverview] = useState<OwnerAnalyticsResponse | null>(null);
   const [customers, setCustomers] = useState<any[]>([]);
@@ -202,6 +207,7 @@ function OwnerDashboardView({
   const [history, setHistory] = useState<any[]>([]);
   const [renewalAlert, setRenewalAlert] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   // Messaging + AI Enhancer + Image Upload + Gift Card / Promo Dispatch
   const [msgType, setMsgType] = useState<"discount_offer" | "gift_card" | "freebie_perk" | "new_arrival" | "festival_greeting" | "vip_invite" | "custom_announcement">("discount_offer");
@@ -249,10 +255,11 @@ function OwnerDashboardView({
   const [autoPreview, setAutoPreview] = useState<any>(null);
   const [uploadingAutoTarget, setUploadingAutoTarget] = useState<"birthday" | "reminder" | null>(null);
 
-  // Cashier PIN + Staff
+  // Cashier PIN + Staff (1 or more cashiers, 10-digit WhatsApp + optional Gmail)
   const [newPin, setNewPin] = useState("");
   const [staffName, setStaffName] = useState("");
   const [staffPhone, setStaffPhone] = useState("");
+  const [staffEmail, setStaffEmail] = useState("");
   const [staffRole, setStaffRole] = useState("Cashier");
 
   useEffect(() => {
@@ -299,10 +306,10 @@ function OwnerDashboardView({
         }
         if (alert?.show_popup && alert.message) setRenewalAlert(alert.message);
       } catch (e: any) {
-        setToast(e.message || "Unable to load store portal.");
+        setLoadError(e.message || "Unable to load store portal.");
       }
     })();
-  }, [getAuthToken]);
+  }, [getAuthToken, adminStoreId]);
 
   const buildDispatchPayload = () => {
     const rewardConfig =
@@ -521,13 +528,23 @@ function OwnerDashboardView({
 
   const handleAddStaff = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (staffPhone.length !== 10) {
+      setToast("Please enter a valid 10-digit WhatsApp number.");
+      return;
+    }
     const token = await getAuthToken();
     if (!token) return;
     try {
-      const added = await addCashierStaff(token, { name: staffName, phone: staffPhone, role: staffRole });
-      setStaff((prev) => [added, ...prev]);
+      const added = await addCashierStaff(token, {
+        name: staffName,
+        phone: staffPhone,
+        email: staffEmail.trim() || null,
+        role: staffRole,
+      });
+      setStaff((prev) => [added, ...prev.filter((x) => x.id !== added.id)]);
       setStaffName("");
       setStaffPhone("");
+      setStaffEmail("");
       setToast(`Authorized ${added.name} for cashier access.`);
     } catch (err: any) {
       setToast(err.message);
@@ -551,6 +568,29 @@ function OwnerDashboardView({
   const uniqueQrToken = overview?.store?.unique_qr_token || "UNIQUE-QR";
   const origin = typeof window !== "undefined" ? window.location.origin : "https://app.loyalfrost.in";
   const qrUrl = `${origin}/c/${storeSlug}?qr=${uniqueQrToken}`;
+
+  if (loadError) {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center bg-[#F6F8FB] px-4 py-8">
+        <div className="w-full max-w-md lf-card-elevated rounded-3xl p-6 text-center space-y-4">
+          <div className="flex justify-center">{authControl}</div>
+          <span className="inline-block rounded-full bg-amber-50 px-3 py-1 text-[11px] font-semibold text-amber-800">
+            Shop Access Required
+          </span>
+          <h1 className="text-xl font-bold text-[#0F172A]">No Shop Bound to This Email</h1>
+          <p className="text-xs text-[#475569]">{loadError}</p>
+          <div className="flex gap-2 pt-1">
+            <Link href="/demo" className="flex-1 inline-flex h-11 items-center justify-center rounded-xl bg-[#0B63F6] text-xs font-semibold text-white hover:bg-[#0952CC]">
+              Start 1-Day Demo
+            </Link>
+            <Link href="/" className="flex-1 inline-flex h-11 items-center justify-center rounded-xl border border-[#E2E8F0] bg-white text-xs font-semibold text-[#0F172A]">
+              Home
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-[#F6F8FB] pb-16">
@@ -582,6 +622,16 @@ function OwnerDashboardView({
       )}
 
       <main className="mx-auto max-w-6xl space-y-5 px-4 py-6 sm:px-6">
+        {adminStoreId && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#BFDBFE] bg-[#EFF6FF] px-4 py-3 text-xs font-semibold text-[#0F172A]">
+            <span>
+              Super Admin Mode: Managing <b className="text-[#0B63F6]">{overview?.store?.name || adminStoreId}</b>
+            </span>
+            <Link href="/admin" className="rounded-lg bg-[#0F172A] px-3 py-1.5 text-white hover:bg-slate-800">
+              ← Back to Super Admin
+            </Link>
+          </div>
+        )}
         {toast && <div className="rounded-xl border border-[#BFDBFE] bg-[#EFF6FF] px-4 py-3 text-xs font-semibold text-[#0B63F6]">{toast}</div>}
 
         {overview?.store?.is_trial_demo && (
@@ -1104,17 +1154,62 @@ function OwnerDashboardView({
               <button type="submit" className="h-11 w-full rounded-xl bg-[#0F172A] text-xs font-semibold text-white">Save Cashier PIN</button>
             </form>
             <div className="lf-card rounded-2xl p-5 space-y-4 lg:col-span-7">
-              <h2 className="text-base font-bold">Authorized Staff &amp; Send Access</h2>
-              <form onSubmit={handleAddStaff} className="grid grid-cols-1 gap-2 sm:grid-cols-4 text-xs">
-                <input required value={staffName} onChange={(e) => setStaffName(e.target.value)} placeholder="Staff Name" className="h-11 rounded-xl border border-[#E2E8F0] px-3" />
-                <input required value={staffPhone} onChange={(e) => setStaffPhone(e.target.value)} placeholder="10-digit WhatsApp" className="h-11 rounded-xl border border-[#E2E8F0] px-3" />
-                <input value={staffRole} onChange={(e) => setStaffRole(e.target.value)} placeholder="Role" className="h-11 rounded-xl border border-[#E2E8F0] px-3" />
-                <button type="submit" className="h-11 rounded-xl bg-[#0B63F6] font-semibold text-white">+ Add</button>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-base font-bold">Authorized Staff &amp; Send Access</h2>
+                  <p className="text-[11px] text-[#64748B]">Add 1 or more cashiers with their 10-digit WhatsApp and optional Gmail.</p>
+                </div>
+                <span className="rounded-full bg-[#EFF6FF] px-2.5 py-1 text-[11px] font-semibold text-[#0B63F6]">
+                  {staff.length} Cashier{staff.length === 1 ? "" : "s"}
+                </span>
+              </div>
+              <form onSubmit={handleAddStaff} className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-5 text-xs">
+                <input
+                  required
+                  value={staffName}
+                  onChange={(e) => setStaffName(e.target.value)}
+                  placeholder="Staff Name"
+                  className="h-11 rounded-xl border border-[#E2E8F0] px-3 outline-none focus:border-[#0B63F6]"
+                />
+                <div className="flex h-11 items-center gap-1.5 rounded-xl border border-[#E2E8F0] bg-white px-2.5 focus-within:border-[#0B63F6]">
+                  <span className="text-xs font-semibold text-[#475569]">+91</span>
+                  <input
+                    required
+                    type="tel"
+                    inputMode="numeric"
+                    maxLength={10}
+                    pattern="[6-9][0-9]{9}"
+                    value={staffPhone}
+                    onChange={(e) => setStaffPhone(e.target.value.replace(/\D/g, "").slice(0, 10))}
+                    placeholder="10-digit number"
+                    className="w-full bg-transparent text-xs outline-none"
+                  />
+                  <span className="font-mono text-[10px] text-[#64748B]">{staffPhone.length}/10</span>
+                </div>
+                <input
+                  type="email"
+                  value={staffEmail}
+                  onChange={(e) => setStaffEmail(e.target.value)}
+                  placeholder="Gmail (optional)"
+                  className="h-11 rounded-xl border border-[#E2E8F0] px-3 outline-none focus:border-[#0B63F6]"
+                />
+                <input
+                  value={staffRole}
+                  onChange={(e) => setStaffRole(e.target.value)}
+                  placeholder="Role"
+                  className="h-11 rounded-xl border border-[#E2E8F0] px-3 outline-none focus:border-[#0B63F6]"
+                />
+                <button type="submit" className="h-11 rounded-xl bg-[#0B63F6] font-semibold text-white hover:bg-[#0952CC]">+ Add Cashier</button>
               </form>
               <div className="space-y-2">
                 {staff.map((stf) => (
                   <div key={stf.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E2E8F0] bg-[#F6F8FB] p-3 text-xs">
-                    <div><p className="font-bold">{stf.name} · {stf.role}</p><p className="font-mono text-[11px] text-[#64748B]">{stf.phone_e164}</p></div>
+                    <div>
+                      <p className="font-bold">{stf.name} · {stf.role}</p>
+                      <p className="font-mono text-[11px] text-[#64748B]">
+                        {stf.phone_e164}{stf.email ? ` · ${stf.email}` : ""}
+                      </p>
+                    </div>
                     <div className="flex gap-1.5">
                       <button type="button" onClick={() => handleSendInvite(stf.id)} className="rounded-lg bg-emerald-600 px-3 py-1.5 font-semibold text-white">Send WhatsApp</button>
                       <button type="button" onClick={async () => { const t = await getAuthToken(); if (t) { await toggleCashierStaff(t, stf.id, !stf.is_active); setStaff(staff.map((x) => x.id === stf.id ? { ...x, is_active: !x.is_active } : x)); } }} className="rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1.5 font-semibold">{stf.is_active ? "Pause" : "Allow"}</button>

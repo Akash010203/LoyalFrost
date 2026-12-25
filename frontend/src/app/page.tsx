@@ -23,7 +23,7 @@ export default function HomePage() {
             <Link href="/" className="rounded-md bg-white px-3 py-1.5 font-semibold text-[#0F172A] shadow-sm">Home</Link>
             <Link href="/c/brewhouse-cafe" className="rounded-md px-3 py-1.5 hover:text-[#0F172A]">Customer QR</Link>
             <Link href="/dashboard" className="rounded-md px-3 py-1.5 hover:text-[#0F172A]">Owner Portal</Link>
-            <Link href="/redeem/brewhouse-cafe" className="rounded-md px-3 py-1.5 hover:text-[#0F172A]">Cashier PIN</Link>
+            <Link href="/redeem" className="rounded-md px-3 py-1.5 hover:text-[#0F172A]">Cashier PIN</Link>
             <Link href="/admin" className="rounded-md px-3 py-1.5 hover:text-[#0F172A]">Agency Admin</Link>
           </nav>
 
@@ -112,7 +112,7 @@ export default function HomePage() {
         <Link href="/" className="flex flex-col items-center gap-0.5 rounded-lg bg-[#EFF6FF] py-1.5 font-semibold text-[#0B63F6]">Home</Link>
         <Link href="/c/brewhouse-cafe" className="flex flex-col items-center gap-0.5 rounded-lg py-1.5 text-[#475569]">QR</Link>
         <Link href="/dashboard" className="flex flex-col items-center gap-0.5 rounded-lg py-1.5 text-[#475569]">Portal</Link>
-        <Link href="/redeem/brewhouse-cafe" className="flex flex-col items-center gap-0.5 rounded-lg py-1.5 text-[#475569]">Cashier</Link>
+        <Link href="/redeem" className="flex flex-col items-center gap-0.5 rounded-lg py-1.5 text-[#475569]">Cashier</Link>
         <Link href="/admin" className="flex flex-col items-center gap-0.5 rounded-lg py-1.5 text-[#475569]">Admin</Link>
       </nav>
     </div>

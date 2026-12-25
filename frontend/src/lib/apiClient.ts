@@ -1,4 +1,15 @@
-const API_BASE = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000").replace(/\/$/, "");
+const configuredApiBase = (process.env.NEXT_PUBLIC_API_URL || "").replace(/\/$/, "");
+const API_BASE =
+  configuredApiBase ||
+  (typeof window !== "undefined" && window.location.hostname === "localhost"
+    ? "http://localhost:8000"
+    : "");
+
+function getAdminSelectedStoreId(): string | null {
+  if (typeof window === "undefined") return null;
+  if (!window.location.pathname.startsWith("/dashboard")) return null;
+  return new URLSearchParams(window.location.search).get("storeId");
+}
 
 export async function apiFetch<T = any>(
   path: string,
@@ -11,6 +22,12 @@ export async function apiFetch<T = any>(
   };
   if (token) {
     finalHeaders["Authorization"] = `Bearer ${token}`;
+  }
+  const selectedStoreId = path.startsWith("/api/v1/owner") || path.startsWith("/api/v1/messages") || path.startsWith("/api/v1/campaigns")
+    ? getAdminSelectedStoreId()
+    : null;
+  if (selectedStoreId && !finalHeaders["X-Store-Id"]) {
+    finalHeaders["X-Store-Id"] = selectedStoreId;
   }
   const res = await fetch(`${API_BASE}${path}`, {
     ...rest,
@@ -124,6 +141,19 @@ export function startOneDayTrial(payload: {
 // =========================================================================
 // CASHIER PIN QUICK-REDEEM & MANUAL CAPTURE (/api/v1/cashier)
 // =========================================================================
+export function cashierLoginByOwnerEmail(ownerEmail: string, pin: string) {
+  return apiFetch<{
+    access_token: string;
+    store_id: string;
+    store_name: string;
+    slug: string;
+    capture_mode: "qr_scan" | "cashier_manual";
+  }>("/api/v1/cashier/login", {
+    method: "POST",
+    body: JSON.stringify({ owner_email: ownerEmail, pin }),
+  });
+}
+
 export function cashierAuth(slug: string, pin: string) {
   return apiFetch<{
     access_token: string;
@@ -344,8 +374,12 @@ export function getOwnerCustomers(token: string) {
 }
 
 export async function downloadOwnerCustomersExcel(token: string, slug: string) {
+  const selectedStoreId = getAdminSelectedStoreId();
   const res = await fetch(`${API_BASE}/api/v1/owner/customers/export.xlsx`, {
-    headers: { Authorization: `Bearer ${token}` },
+    headers: {
+      Authorization: `Bearer ${token}`,
+      ...(selectedStoreId ? { "X-Store-Id": selectedStoreId } : {}),
+    },
   });
   if (!res.ok) throw new Error("Failed to download Excel file.");
   const blob = await res.blob();
@@ -481,6 +515,7 @@ export interface CashierStaffItem {
   store_id: string;
   name: string;
   phone_e164: string;
+  email?: string | null;
   role: string;
   is_active: boolean;
   created_at: string;
@@ -490,7 +525,10 @@ export function listCashierStaff(token: string) {
   return apiFetch<CashierStaffItem[]>("/api/v1/owner/cashiers", { token });
 }
 
-export function addCashierStaff(token: string, payload: { name: string; phone: string; role: string }) {
+export function addCashierStaff(
+  token: string,
+  payload: { name: string; phone: string; email?: string | null; role: string }
+) {
   return apiFetch<CashierStaffItem>("/api/v1/owner/cashiers", {
     method: "POST",
     token,
@@ -581,19 +619,8 @@ export function getManualHistory(token: string) {
 }
 
 // =========================================================================
-// SUPER ADMIN COCKPIT (/api/v1/admin) — Clerk Super-Admin Guard or Demo PIN
+// SUPER ADMIN COCKPIT (/api/v1/admin) — Clerk Super-Admin Allowlist
 // =========================================================================
-export function adminDemoAuth(pin: string) {
-  return apiFetch<{
-    access_token: string;
-    token_type: string;
-    demo_pin: string;
-  }>("/api/v1/admin/demo-auth", {
-    method: "POST",
-    body: JSON.stringify({ pin }),
-  });
-}
-
 export function getAdminOverview(token: string) {
   return apiFetch<{
     total_stores: number;
@@ -622,5 +649,24 @@ export function updateAdminStore(token: string, storeId: string, payload: Record
     method: "PATCH",
     token,
     body: JSON.stringify(payload),
+  });
+}
+
+export function sendAdminOwnerInvite(token: string, storeId: string) {
+  return apiFetch<{
+    status: string;
+    detail: string;
+    owner_login_url: string;
+    cashier_login_url: string;
+  }>(`/api/v1/admin/stores/${storeId}/send-invite`, {
+    method: "POST",
+    token,
+  });
+}
+
+export function deleteAdminStore(token: string, storeId: string) {
+  return apiFetch<{ success: boolean; deleted_store_id: string }>(`/api/v1/admin/stores/${storeId}`, {
+    method: "DELETE",
+    token,
   });
 }

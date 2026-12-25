@@ -54,6 +54,20 @@ export default function CashierRedeemPage() {
   };
 
   useEffect(() => {
+    try {
+      const saved = sessionStorage.getItem(`lf_cashier_session_${slug}`);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed?.access_token) {
+          setToken(parsed.access_token);
+          if (parsed.store_name) setStoreName(parsed.store_name);
+          if (parsed.capture_mode) setCaptureMode(parsed.capture_mode);
+        }
+      }
+    } catch {}
+  }, [slug]);
+
+  useEffect(() => {
     if (token) refreshCounterData(token, captureMode);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token, captureMode]);
@@ -96,7 +110,8 @@ export default function CashierRedeemPage() {
     }
   };
 
-  const billNum = parseFloat(billAmount);
+  const parsedBill = parseFloat(billAmount);
+  const billNum = !isNaN(parsedBill) ? Math.round((parsedBill + Number.EPSILON) * 100) / 100 : NaN;
   const hasBill = !isNaN(billNum) && billNum > 0;
   const belowMin = hasBill && coupon && coupon.min_bill_inr > 0 && billNum < coupon.min_bill_inr;
   let discountAmt = 0;
@@ -107,7 +122,8 @@ export default function CashierRedeemPage() {
       discountAmt = (billNum * coupon.discount_percent) / 100;
     }
   }
-  const finalPayable = hasBill ? Math.max(0, billNum - discountAmt) : 0;
+  discountAmt = Math.round((discountAmt + Number.EPSILON) * 100) / 100;
+  const finalPayable = hasBill ? Math.round((Math.max(0, billNum - discountAmt) + Number.EPSILON) * 100) / 100 : 0;
 
   const handleRedeem = async () => {
     if (!token || !coupon) return;
@@ -209,7 +225,20 @@ export default function CashierRedeemPage() {
                 : "Active System: Scanner (QR + Rewards & Gift Cards)"}
             </p>
           </div>
-          <button type="button" onClick={() => { setToken(null); setPin(""); setCoupon(null); }} className="rounded-lg border border-[#E2E8F0] bg-[#F6F8FB] px-3 py-1.5 text-xs font-semibold">Lock</button>
+          <button
+            type="button"
+            onClick={() => {
+              try {
+                sessionStorage.removeItem(`lf_cashier_session_${slug}`);
+              } catch {}
+              setToken(null);
+              setPin("");
+              setCoupon(null);
+            }}
+            className="rounded-lg border border-[#E2E8F0] bg-[#F6F8FB] px-3 py-1.5 text-xs font-semibold"
+          >
+            Lock
+          </button>
         </div>
 
         {error && <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs font-semibold text-rose-700">{error}</div>}

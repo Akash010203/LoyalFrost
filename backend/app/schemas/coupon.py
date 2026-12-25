@@ -1,11 +1,16 @@
 from datetime import datetime
 from typing import List, Literal, Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, EmailStr, Field
 
 RewardType = Literal["percent_discount", "flat_gift_card", "freebie_item"]
 
 
 class CashierAuthRequest(BaseModel):
+    pin: str = Field(pattern=r"^\d{4,6}$")
+
+
+class CashierEmailLoginRequest(BaseModel):
+    owner_email: EmailStr
     pin: str = Field(pattern=r"^\d{4,6}$")
 
 
@@ -26,6 +31,7 @@ class CashierPinUpdateRequest(BaseModel):
 class CashierStaffCreateRequest(BaseModel):
     name: str = Field(min_length=2, max_length=80)
     phone: str = Field(min_length=10, max_length=16)
+    email: Optional[EmailStr] = None
     role: str = Field(default="Cashier", max_length=60)
 
 
@@ -39,6 +45,7 @@ class CashierStaffResponse(BaseModel):
     store_id: str
     name: str
     phone_e164: str
+    email: Optional[str] = None
     role: str
     is_active: bool
     created_at: datetime

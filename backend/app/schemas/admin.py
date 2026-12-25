@@ -87,6 +87,8 @@ class AdminStoreSummary(BaseModel):
     monthly_message_cap: int
     customer_count: int = 0
     messages_this_month: int = 0
+    owner_invite_status: Optional[str] = None
+    owner_invite_detail: Optional[str] = None
     created_at: datetime
 
 

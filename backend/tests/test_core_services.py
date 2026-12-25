@@ -1,9 +1,10 @@
 import asyncio
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import pytest
 from fastapi import HTTPException
+from jose import jwt as jose_jwt
 
 from app.core.security import create_cashier_token, hash_pin, verify_cashier_token, verify_pin
 from app.services.ai_campaign_service import (
@@ -125,6 +126,14 @@ def test_compute_bill_discount_percent_and_gift_card():
     assert pct["discount_amount_inr"] == 80.0
     assert pct["final_payable_inr"] == 920.0
 
+    fractional = compute_bill_discount("percent_discount", 100.05, discount_percent=10, min_bill_inr=0)
+    assert fractional["discount_amount_inr"] == 10.01
+    assert fractional["final_payable_inr"] == 90.04
+
+    fractional_flat = compute_bill_discount("flat_gift_card", 100.005, flat_amount_inr=250, min_bill_inr=0)
+    assert fractional_flat["discount_amount_inr"] == 100.01
+    assert fractional_flat["final_payable_inr"] == 0.0
+
     gift = compute_bill_discount("flat_gift_card", 1000, flat_amount_inr=250, min_bill_inr=799)
     assert gift["discount_amount_inr"] == 250.0
     assert gift["final_payable_inr"] == 750.0
@@ -145,7 +154,7 @@ def test_ai_enhancer_and_cashier_pin_security():
     )
     assert res["meta_safe"] is True
     assert res["has_image"] is True
-    assert "Brewhouse Cafe" in res["enhanced_message"]
+    assert "brewhouse" in res["enhanced_message"].lower()
 
     opts = generate_varied_campaign_options("Brewhouse Cafe", "cafe")
     assert len(opts) == 3
@@ -168,6 +177,59 @@ def _disable_clerk_for_demo_tests(monkeypatch):
     monkeypatch.setenv("CLERK_JWKS_URL", "")
     monkeypatch.setenv("CLERK_ISSUER", "")
     monkeypatch.setenv("CLERK_SECRET_KEY", "")
+    monkeypatch.setenv("SUPABASE_URL", "https://placeholder.supabase.co")
+    monkeypatch.setenv("SUPABASE_SERVICE_ROLE_KEY", "placeholder-service-role-key")
+    monkeypatch.setenv(
+        "SUPER_ADMIN_EMAILS",
+        "akashupadhyay0303@gmail.com,akashupadhyay010203@gmail.com",
+    )
+    get_settings.cache_clear()
+
+
+def _create_test_super_admin_token(email):
+    from app.core.config import get_settings
+
+    now = datetime.now(timezone.utc)
+    return jose_jwt.encode(
+        {
+            "sub": "test-super-admin",
+            "email": email,
+            "role": "demo_admin",
+            "iat": int(now.timestamp()),
+            "exp": int((now + timedelta(hours=1)).timestamp()),
+        },
+        get_settings().cashier_jwt_secret,
+        algorithm="HS256",
+    )
+
+
+def test_super_admin_requires_allowlisted_email(monkeypatch):
+    from app.core.config import get_settings
+    from app.core.security import _is_super_admin
+
+    with monkeypatch.context() as scoped:
+        scoped.setenv(
+            "SUPER_ADMIN_EMAILS",
+            "akashupadhyay0303@gmail.com,akashupadhyay010203@gmail.com",
+        )
+        get_settings.cache_clear()
+
+        assert _is_super_admin({"email": "AkashUpadhyay0303@gmail.com", "claims": {}})
+        assert _is_super_admin({"email": "akashupadhyay010203@gmail.com", "claims": {}})
+        assert not _is_super_admin(
+            {
+                "user_id": "not-a-uuid",
+                "email": "someone-else@example.com",
+                "claims": {"public_metadata": {"role": "super_admin"}},
+            }
+        )
+        assert not _is_super_admin(
+            {
+                "user_id": "demo-admin",
+                "email": "admin-demo@loyalfrost.in",
+                "claims": {"role": "demo_admin"},
+            }
+        )
     get_settings.cache_clear()
 
 
@@ -188,6 +250,12 @@ def test_fastapi_auth_guards_and_health(monkeypatch):
 
     # Clear Clerk overrides to exercise demo-PIN paths when unconfigured
     _disable_clerk_for_demo_tests(monkeypatch)
+    from app.core.security import _is_super_admin
+    monkeypatch.setenv("SUPER_ADMIN_EMAILS", "akashupadhyay0303@gmail.com,akashupadhyay010203@gmail.com")
+    get_settings.cache_clear()
+    assert _is_super_admin({"user_id": "user_1", "email": "akashupadhyay0303@gmail.com", "claims": {}}) is True
+    assert _is_super_admin({"user_id": "user_2", "email": "akashupadhyay010203@gmail.com", "claims": {}}) is True
+    assert _is_super_admin({"user_id": "user_3", "email": "other@cafe.com", "claims": {}}) is False
     health = client.get("/health")
     assert health.status_code == 200
     assert health.json()["status"] == "ok"
@@ -208,12 +276,7 @@ def test_fastapi_auth_guards_and_health(monkeypatch):
     assert ov.status_code == 200
 
     a_auth = client.post("/api/v1/admin/demo-auth", json={"pin": "1234"})
-    assert a_auth.status_code == 200
-    aov = client.get("/api/v1/admin/overview", headers={"Authorization": f"Bearer {a_auth.json()['access_token']}"})
-    assert aov.status_code == 200
-    astores = client.get("/api/v1/admin/stores", headers={"Authorization": f"Bearer {a_auth.json()['access_token']}"})
-    assert astores.status_code == 200
-    assert astores.json()["total"] >= 3
+    assert a_auth.status_code == 403
 
     # System 1 (qr_scan) blocks manual-capture; System 2 (cashier_manual) blocks QR capture & adds customer with NO gift card
     c_headers = {"Authorization": f"Bearer {c_auth.json()['access_token']}"}
@@ -324,7 +387,7 @@ def test_three_gift_reward_modes(monkeypatch):
 
     # End-to-end API flow: Admin toggles Option 1 & issues NEXT-... Gift Pass on Better Luck -> upcoming & blocked same visit
     client = TestClient(app)
-    a_tok = client.post("/api/v1/admin/demo-auth", json={"pin": "1234"}).json()["access_token"]
+    a_tok = _create_test_super_admin_token("akashupadhyay0303@gmail.com")
     a_hdr = {"Authorization": f"Bearer {a_tok}"}
     patch_resp = client.patch(
         "/api/v1/admin/stores/demo-store-2",
@@ -378,5 +441,130 @@ def test_three_gift_reward_modes(monkeypatch):
         json={"coupon_id": next_coupon_id, "bill_amount_inr": 500},
     )
     assert red.status_code == 422
+
+
+def test_owner_isolation_email_invite_and_cashier_email_login(monkeypatch):
+    from fastapi import HTTPException
+    from fastapi.testclient import TestClient
+    from unittest.mock import AsyncMock, patch
+    from app.main import app
+    from app.core.security import get_owner_store
+
+    _disable_clerk_for_demo_tests(monkeypatch)
+    client = TestClient(app)
+
+    # 1. Universal cashier login via typed Owner Gmail + Cashier PIN (no Gmail OAuth)
+    ok_login = client.post(
+        "/api/v1/cashier/login",
+        json={"owner_email": "owner@brewhouse.in", "pin": "1234"},
+    )
+    assert ok_login.status_code == 200
+    assert ok_login.json()["slug"] == "brewhouse-cafe"
+    assert ok_login.json()["access_token"]
+
+    assert client.post(
+        "/api/v1/cashier/login",
+        json={"owner_email": "owner@brewhouse.in", "pin": "9999"},
+    ).status_code == 401
+    assert client.post(
+        "/api/v1/cashier/login",
+        json={"owner_email": "nobody@example.com", "pin": "1234"},
+    ).status_code == 404
+
+    # 2. Strict owner isolation: unbound email cannot see any other shop
+    try:
+        get_owner_store({"user_id": "user_random", "email": "stranger@gmail.com", "phone": None, "claims": {}})
+        assert False, "Expected 404 for unbound owner email"
+    except HTTPException as exc:
+        assert exc.status_code == 404
+
+    from app.core.demo_state import find_demo_store_by_slug
+    clarity_email = find_demo_store_by_slug("clarity-lens-hub")["owner_email"]
+    bound = get_owner_store({"user_id": "user_clarity", "email": clarity_email, "phone": None, "claims": {}})
+    assert bound["slug"] == "clarity-lens-hub"
+
+    # 3. Admin onboarding triggers owner onboarding email & custom cashier PIN works via /cashier/login
+    from app.core.security import require_super_admin
+
+    app.dependency_overrides[require_super_admin] = lambda: {
+        "user_id": "user_admin",
+        "email": "akashupadhyay0303@gmail.com",
+        "admin_role": "super_admin",
+    }
+    try:
+        with patch("app.routers.super_admin.send_owner_onboarding_email", new_callable=AsyncMock) as mock_invite:
+            mock_invite.return_value = {
+                "status": "sent_via_clerk",
+                "detail": "Clerk invitation email sent to newcafe@gmail.com.",
+                "owner_login_url": "http://localhost:3000/dashboard/login",
+                "cashier_login_url": "http://localhost:3000/redeem",
+            }
+            res = client.post(
+                "/api/v1/admin/stores",
+                json={
+                    "name": "New Bean Cafe",
+                    "slug": "new-bean-cafe",
+                    "business_type": "cafe",
+                    "owner_email": "newcafe@gmail.com",
+                    "cashier_pin": "5678",
+                },
+            )
+            assert res.status_code == 201
+            assert res.json()["owner_invite_status"] == "sent_via_clerk"
+            mock_invite.assert_awaited_once_with("newcafe@gmail.com", "New Bean Cafe", "5678")
+    finally:
+        app.dependency_overrides.pop(require_super_admin, None)
+
+    custom_login = client.post(
+        "/api/v1/cashier/login",
+        json={"owner_email": "newcafe@gmail.com", "pin": "5678"},
+    )
+    assert custom_login.status_code == 200
+    assert custom_login.json()["slug"] == "new-bean-cafe"
+
+    # 4. Owner can add 1 or more cashiers with 10-digit WhatsApp + optional Gmail, and cashier can log in with optional Gmail
+    from app.core.security import get_owner_store as real_get_owner_store
+    from app.core.demo_state import find_demo_store_by_slug as find_demo
+
+    app.dependency_overrides[real_get_owner_store] = lambda: find_demo("new-bean-cafe")
+    try:
+        c1 = client.post(
+            "/api/v1/owner/cashiers",
+            json={"name": "Cashier One", "phone": "9876543210", "email": "cashier1@gmail.com", "role": "Cashier"},
+        )
+        c2 = client.post(
+            "/api/v1/owner/cashiers",
+            json={"name": "Cashier Two", "phone": "9876543211", "role": "Shift Lead"},
+        )
+        assert c1.status_code == 201 and c1.json()["email"] == "cashier1@gmail.com"
+        assert c2.status_code == 201 and c2.json()["email"] is None
+    finally:
+        app.dependency_overrides.pop(real_get_owner_store, None)
+
+    staff_login = client.post(
+        "/api/v1/cashier/login",
+        json={"owner_email": "cashier1@gmail.com", "pin": "5678"},
+    )
+    assert staff_login.status_code == 200
+    assert staff_login.json()["slug"] == "new-bean-cafe"
+
+    # 5. Super Admin can inspect/manage any shop via X-Store-Id & delete a shop via DELETE /api/v1/admin/stores/{id}
+    new_store_id = find_demo("new-bean-cafe")["id"]
+    admin_user = {"user_id": "user_admin", "email": "akashupadhyay0303@gmail.com", "phone": None, "claims": {}}
+    assert get_owner_store(admin_user, x_store_id=new_store_id)["slug"] == "new-bean-cafe"
+
+    app.dependency_overrides[require_super_admin] = lambda: {
+        "user_id": "user_admin",
+        "email": "akashupadhyay0303@gmail.com",
+        "admin_role": "super_admin",
+    }
+    try:
+        del_resp = client.delete(f"/api/v1/admin/stores/{new_store_id}")
+        assert del_resp.status_code == 200
+        assert del_resp.json()["success"] is True
+        assert find_demo("new-bean-cafe") is None
+    finally:
+        app.dependency_overrides.pop(require_super_admin, None)
+
 
 

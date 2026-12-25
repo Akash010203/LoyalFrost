@@ -9,6 +9,8 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from app.core.demo_state import (
     DEMO_COUPONS,
     DEMO_CUSTOMERS,
+    DEMO_STAFF,
+    DEMO_STORES,
     find_demo_store_by_id,
     find_demo_store_by_slug,
     is_placeholder_supabase,
@@ -18,6 +20,7 @@ from app.core.supabase_client import get_supabase_client
 from app.schemas.coupon import (
     CashierAuthRequest,
     CashierAuthResponse,
+    CashierEmailLoginRequest,
     CashierManualCaptureRequest,
     CashierManualCaptureResponse,
     CouponDetailsResponse,
@@ -76,6 +79,105 @@ def _get_store_for_session(store_id: str) -> Dict[str, Any]:
     if not resp.data:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Store not found.")
     return resp.data[0]
+
+
+@router.post("/login", response_model=CashierAuthResponse)
+def cashier_owner_email_login(payload: CashierEmailLoginRequest) -> CashierAuthResponse:
+    """
+    Universal Cashier Login: cashier types the Owner's Gmail/email (no Gmail OAuth needed)
+    + enters the Cashier PIN/password given by the owner in LoyalFrost.
+    """
+    clean_email = payload.owner_email.strip().lower()
+    if is_placeholder_supabase():
+        store = next(
+            (s for s in DEMO_STORES if (s.get("owner_email") or "").strip().lower() == clean_email),
+            None,
+        )
+        if not store:
+            staff_match = next(
+                (
+                    st
+                    for st in DEMO_STAFF
+                    if st.get("is_active", True) and (st.get("email") or "").strip().lower() == clean_email
+                ),
+                None,
+            )
+            if staff_match:
+                store = find_demo_store_by_id(staff_match["store_id"])
+        if not store:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="No shop found for that owner or cashier email. Please check the spelling.",
+            )
+        if not store.get("is_active", True):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Store is currently paused by agency admin.")
+        pin_hash = store.get("cashier_pin_hash")
+        valid = verify_pin(payload.pin, pin_hash) if pin_hash else (payload.pin == "1234")
+        if not valid:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Incorrect cashier PIN for this shop.",
+            )
+        token = create_cashier_token(store_id=store["id"], slug=store["slug"])
+        return CashierAuthResponse(
+            access_token=token,
+            store_id=store["id"],
+            store_name=store["name"],
+            slug=store["slug"],
+            capture_mode=store.get("capture_mode") or "qr_scan",
+        )
+
+    sb = get_supabase_client()
+    resp = (
+        sb.table("stores")
+        .select("id, slug, name, cashier_pin_hash, capture_mode, is_active")
+        .eq("owner_email", clean_email)
+        .limit(1)
+        .execute()
+    )
+    store = resp.data[0] if resp.data else None
+    if not store:
+        staff_resp = (
+            sb.table("store_cashiers")
+            .select("store_id, is_active")
+            .eq("email", clean_email)
+            .eq("is_active", True)
+            .limit(1)
+            .execute()
+        )
+        if staff_resp.data:
+            s_resp = (
+                sb.table("stores")
+                .select("id, slug, name, cashier_pin_hash, capture_mode, is_active")
+                .eq("id", staff_resp.data[0]["store_id"])
+                .limit(1)
+                .execute()
+            )
+            store = s_resp.data[0] if s_resp.data else None
+    if not store:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No shop found for that owner or cashier email. Please check the spelling.",
+        )
+    if not store.get("is_active", True):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Store is currently paused by agency admin.",
+        )
+    if not verify_pin(payload.pin, store["cashier_pin_hash"]):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Incorrect cashier PIN for this shop.",
+        )
+
+    token = create_cashier_token(store_id=store["id"], slug=store["slug"])
+    return CashierAuthResponse(
+        access_token=token,
+        store_id=store["id"],
+        store_name=store["name"],
+        slug=store["slug"],
+        capture_mode=store.get("capture_mode") or "qr_scan",
+    )
 
 
 @router.post("/{slug}/auth", response_model=CashierAuthResponse)

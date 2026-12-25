@@ -3,7 +3,6 @@ from datetime import datetime, timezone
 from typing import Any, Dict
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel, Field
 
 from app.core.config import get_settings
 from app.core.demo_state import (
@@ -12,7 +11,7 @@ from app.core.demo_state import (
     find_demo_store_by_id,
     is_placeholder_supabase,
 )
-from app.core.security import create_demo_admin_token, hash_pin, require_super_admin
+from app.core.security import hash_pin, require_super_admin
 from app.core.supabase_client import get_supabase_client
 from app.schemas.admin import (
     AdminCreateStoreRequest,
@@ -22,6 +21,7 @@ from app.schemas.admin import (
     AdminUpdateStoreRequest,
 )
 from app.services.industry_presets import get_industry_preset
+from app.services.owner_invite_service import send_owner_onboarding_email
 from app.services.phone_utils import normalize_indian_phone
 
 router = APIRouter(prefix="/api/v1/admin", tags=["Agency Super-Admin"])
@@ -29,35 +29,21 @@ router = APIRouter(prefix="/api/v1/admin", tags=["Agency Super-Admin"])
 DEFAULT_AGENCY_RETAINER_INR = 2999
 
 
-class AdminDemoAuthRequest(BaseModel):
-    pin: str = Field(pattern=r"^\d{4}$")
-
-
 @router.post("/demo-auth")
-def admin_demo_pin_auth(payload: AdminDemoAuthRequest) -> Dict[str, Any]:
-    """4-digit Demo Super-Admin PIN login (PIN: 1234) while Clerk keys are pending."""
-    settings = get_settings()
-    if settings.effective_clerk_jwks_url and settings.clerk_secret_key:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Clerk authentication is active. Please sign in via Clerk.",
-        )
-    if payload.pin != "1234":
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Incorrect demo admin PIN. Demo 4-digit PIN is 1234.",
-        )
-    return {
-        "access_token": create_demo_admin_token(),
-        "token_type": "bearer",
-        "demo_pin": "1234",
-    }
+def admin_demo_pin_auth() -> None:
+    """Reject the former shared-PIN login; super-admin access requires an allowlisted Clerk account."""
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Super-admin access requires an allowlisted Clerk account.",
+    )
 
 
 def _serialize_admin_summary(
     s: Dict[str, Any],
     customer_count: int = 0,
     messages_this_month: int = 0,
+    owner_invite_status: str = None,
+    owner_invite_detail: str = None,
 ) -> AdminStoreSummary:
     return AdminStoreSummary(
         id=s["id"],
@@ -86,6 +72,8 @@ def _serialize_admin_summary(
         monthly_message_cap=int(s.get("monthly_message_cap", 500)),
         customer_count=customer_count,
         messages_this_month=messages_this_month,
+        owner_invite_status=owner_invite_status,
+        owner_invite_detail=owner_invite_detail,
         created_at=s["created_at"],
     )
 
@@ -180,7 +168,7 @@ def admin_list_stores(_: Dict[str, Any] = Depends(require_super_admin)) -> Admin
 
 
 @router.post("/stores", response_model=AdminStoreSummary, status_code=status.HTTP_201_CREATED)
-def admin_create_store(
+async def admin_create_store(
     payload: AdminCreateStoreRequest,
     _: Dict[str, Any] = Depends(require_super_admin),
 ) -> AdminStoreSummary:
@@ -234,6 +222,7 @@ def admin_create_store(
             "gift_reward_mode": payload.gift_reward_mode,
             "next_visit_reward_percent": payload.next_visit_reward_percent,
             "subscription_end_date": payload.subscription_end_date,
+            "cashier_pin_hash": hash_pin(payload.cashier_pin),
             "is_active": True,
             "is_demo_mode": payload.is_demo_mode,
             "is_trial_demo": False,
@@ -242,7 +231,16 @@ def admin_create_store(
             "created_at": datetime.now(timezone.utc).isoformat(),
         }
         DEMO_STORES.insert(0, new_store)
-        return _serialize_admin_summary(new_store)
+        invite_res = (
+            await send_owner_onboarding_email(owner_email_clean, new_store["name"], payload.cashier_pin)
+            if owner_email_clean
+            else {}
+        )
+        return _serialize_admin_summary(
+            new_store,
+            owner_invite_status=invite_res.get("status"),
+            owner_invite_detail=invite_res.get("detail"),
+        )
 
     sb = get_supabase_client()
     existing = sb.table("stores").select("id").eq("slug", payload.slug).limit(1).execute()
@@ -301,7 +299,36 @@ def admin_create_store(
     }
     resp = sb.table("stores").insert(row).execute()
     created = resp.data[0]
-    return _serialize_admin_summary(created)
+    invite_res = (
+        await send_owner_onboarding_email(owner_email_clean, created["name"], payload.cashier_pin)
+        if owner_email_clean
+        else {}
+    )
+    return _serialize_admin_summary(
+        created,
+        owner_invite_status=invite_res.get("status"),
+        owner_invite_detail=invite_res.get("detail"),
+    )
+
+
+@router.post("/stores/{store_id}/send-invite")
+async def admin_send_owner_invite(
+    store_id: str,
+    _: Dict[str, Any] = Depends(require_super_admin),
+) -> Dict[str, str]:
+    """Send or resend the Owner Portal + Cashier Email/PIN onboarding email to the store's owner_email."""
+    if is_placeholder_supabase():
+        s = find_demo_store_by_id(store_id)
+    else:
+        sb = get_supabase_client()
+        resp = sb.table("stores").select("id, name, owner_email").eq("id", store_id).limit(1).execute()
+        s = resp.data[0] if resp.data else None
+    if not s:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Store not found.")
+    owner_email = (s.get("owner_email") or "").strip().lower()
+    if not owner_email:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="This store does not have an owner email configured.")
+    return await send_owner_onboarding_email(owner_email, s["name"], "1234 (or your updated Cashier PIN)")
 
 
 @router.patch("/stores/{store_id}", response_model=AdminStoreSummary)
@@ -345,3 +372,23 @@ def admin_update_store(
     if not resp.data:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Store not found.")
     return _serialize_admin_summary(resp.data[0])
+
+
+@router.delete("/stores/{store_id}")
+def admin_delete_store(
+    store_id: str,
+    _: Dict[str, Any] = Depends(require_super_admin),
+) -> Dict[str, Any]:
+    """Delete a client shop and its associated data from Super Admin."""
+    if is_placeholder_supabase():
+        s = find_demo_store_by_id(store_id)
+        if not s:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Store not found.")
+        DEMO_STORES[:] = [x for x in DEMO_STORES if x["id"] != store_id]
+        return {"success": True, "deleted_store_id": store_id}
+
+    sb = get_supabase_client()
+    resp = sb.table("stores").delete().eq("id", store_id).execute()
+    if not resp.data:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Store not found.")
+    return {"success": True, "deleted_store_id": store_id}
