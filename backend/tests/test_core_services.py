@@ -252,3 +252,108 @@ def test_fastapi_auth_guards_and_health():
     assert pdata["birthday_preview"]["image_url"] == "https://example.com/bday.png"
     assert pdata["reminder_preview"]["image_url"] == "https://example.com/comeback.png"
 
+
+def test_three_gift_reward_modes():
+    from fastapi.testclient import TestClient
+    from app.main import app
+    from app.services.discount_engine import roll_weighted_discount
+
+    slots_with_bl = [
+        {"label": "Better Luck Next Time", "discount_percent": 0, "weight": 100, "is_jackpot": False, "is_better_luck": True}
+    ]
+    # Option 3 (standard_current): NEVER returns Better Luck even if custom slots have it
+    for _ in range(25):
+        r3 = roll_weighted_discount(
+            1, 20, 10, 0.95, discount_mode="custom_outcomes", custom_reward_slots=slots_with_bl,
+            visit_count=1, jackpots_awarded_today=0, daily_jackpot_limit=1, gift_reward_mode="standard_current"
+        )
+        assert r3.is_better_luck is False
+        assert 1 <= r3.discount_percent <= 20
+
+    # Option 2 (weighted_custom): respects custom Better Luck slots on Visit #1, strips on Visit #2
+    r2_v1 = roll_weighted_discount(
+        1, 20, 10, 0.95, discount_mode="custom_outcomes", custom_reward_slots=slots_with_bl,
+        visit_count=1, jackpots_awarded_today=0, daily_jackpot_limit=1, gift_reward_mode="weighted_custom"
+    )
+    assert r2_v1.is_better_luck is True
+    r2_v2 = roll_weighted_discount(
+        1, 20, 10, 0.95, discount_mode="custom_outcomes", custom_reward_slots=slots_with_bl,
+        visit_count=2, jackpots_awarded_today=0, daily_jackpot_limit=1, gift_reward_mode="weighted_custom"
+    )
+    assert r2_v2.is_better_luck is False
+    assert r2_v2.discount_percent >= 6
+
+    # Option 1 (better_luck_next_visit): Visit #1 can land on Better Luck, Visit #2+ always wins instant reward
+    seen_bl = any(
+        roll_weighted_discount(
+            1, 20, 10, 0.95, visit_count=1, jackpots_awarded_today=0, daily_jackpot_limit=1,
+            gift_reward_mode="better_luck_next_visit"
+        ).is_better_luck
+        for _ in range(120)
+    )
+    assert seen_bl is True
+    for _ in range(25):
+        r1_v2 = roll_weighted_discount(
+            1, 20, 10, 0.95, visit_count=2, jackpots_awarded_today=0, daily_jackpot_limit=1,
+            gift_reward_mode="better_luck_next_visit"
+        )
+        assert r1_v2.is_better_luck is False
+
+    # End-to-end API flow: Admin toggles Option 1 & issues NEXT-... Gift Pass on Better Luck -> upcoming & blocked same visit
+    client = TestClient(app)
+    a_tok = client.post("/api/v1/admin/demo-auth", json={"pin": "1234"}).json()["access_token"]
+    a_hdr = {"Authorization": f"Bearer {a_tok}"}
+    patch_resp = client.patch(
+        "/api/v1/admin/stores/demo-store-2",
+        headers=a_hdr,
+        json={"gift_reward_mode": "better_luck_next_visit", "next_visit_reward_percent": 12},
+    )
+    assert patch_resp.status_code == 200
+    assert patch_resp.json()["gift_reward_mode"] == "better_luck_next_visit"
+    assert patch_resp.json()["next_visit_reward_percent"] == 12
+
+    from app.core.demo_state import find_demo_store_by_slug
+    clarity = find_demo_store_by_slug("clarity-lens-hub")
+    assert clarity is not None
+    orig_slots = clarity.get("custom_reward_slots")
+    orig_dmode = clarity.get("discount_mode")
+    # Force clarity store to hit 100% Better Luck under weighted_default? Use deterministic loop with unique phones
+    next_coupon_id = None
+    next_coupon_code = None
+    try:
+        for i in range(60):
+            phone = f"98989800{i:02d}"
+            cap = client.post(
+                "/api/v1/customers/capture",
+                json={"store_slug": "clarity-lens-hub", "qr_token": clarity["unique_qr_token"], "name": f"Guest {i}", "phone": phone, "birth_month": 6, "birth_day": 15, "opted_in": True},
+            )
+            assert cap.status_code == 200
+            body = cap.json()
+            if body["is_better_luck"]:
+                assert body["next_visit_coupon_code"].startswith("NEXT-12-")
+                assert body["next_visit_discount_percent"] == 12
+                next_coupon_id = body["coupon_id"]
+                next_coupon_code = body["coupon_code"]
+                break
+        assert next_coupon_code is not None
+    finally:
+        clarity["custom_reward_slots"] = orig_slots
+        clarity["discount_mode"] = orig_dmode
+
+    # Cashier verify should show upcoming & disallow same-visit redeem (422); also cross-store WELC-08-K9M4 must be rejected (404)
+    c2_tok = client.post("/api/v1/cashier/clarity-lens-hub/auth", json={"pin": "1234"}).json()["access_token"]
+    c2_hdr = {"Authorization": f"Bearer {c2_tok}"}
+    cross = client.post("/api/v1/cashier/clarity-lens-hub/verify", headers=c2_hdr, json={"query": "WELC-08-K9M4"})
+    assert cross.status_code == 404
+
+    ver = client.post("/api/v1/cashier/clarity-lens-hub/verify", headers=c2_hdr, json={"query": next_coupon_code})
+    assert ver.status_code == 200
+    assert ver.json()["status"] == "upcoming"
+    red = client.post(
+        "/api/v1/cashier/clarity-lens-hub/redeem",
+        headers=c2_hdr,
+        json={"coupon_id": next_coupon_id, "bill_amount_inr": 500},
+    )
+    assert red.status_code == 422
+
+

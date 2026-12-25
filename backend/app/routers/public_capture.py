@@ -6,6 +6,7 @@ from slowapi import Limiter
 from slowapi.util import get_remote_address
 
 from app.core.demo_state import (
+    DEMO_COUPONS,
     DEMO_CUSTOMERS,
     DEMO_STORES,
     find_demo_store_by_slug,
@@ -104,8 +105,8 @@ def get_public_store(
             "id, slug, name, business_type, custom_business_type, logo_url, brand_color, "
             "city, address, lat, lng, google_review_url, offer_headline, offer_subtext, "
             "min_discount, max_discount, coupon_validity_days, coupon_expiry_minutes, "
-            "capture_mode, discount_mode, unique_qr_token, is_trial_demo, trial_expires_at, "
-            "is_demo_mode, is_active"
+            "capture_mode, gift_reward_mode, next_visit_reward_percent, discount_mode, "
+            "unique_qr_token, is_trial_demo, trial_expires_at, is_demo_mode, is_active"
         )
         .eq("slug", clean_slug)
         .limit(1)
@@ -190,33 +191,98 @@ async def capture_customer(
             visit_count=visit_count,
             jackpots_awarded_today=0,
             daily_jackpot_limit=int(store.get("daily_jackpot_limit") or 1),
+            gift_reward_mode=store.get("gift_reward_mode") or "weighted_custom",
         )
         expiry_mins = int(store.get("coupon_expiry_minutes") or 10)
-        expires_at = datetime.now(timezone.utc) + timedelta(minutes=expiry_mins)
-        code = generate_coupon_code("welcome", discount_pct=roll.discount_percent)
+        now_utc = datetime.now(timezone.utc)
+        expires_at = now_utc + timedelta(minutes=expiry_mins)
+        gift_mode = store.get("gift_reward_mode") or "weighted_custom"
+        next_visit_code = None
+        next_visit_pct = None
+        next_visit_from = None
+
+        demo_coupon_id = f"demo-cp-{secrets.token_hex(4)}"
+        if roll.is_better_luck and gift_mode == "better_luck_next_visit":
+            next_visit_pct = int(store.get("next_visit_reward_percent") or 8)
+            next_visit_from = now_utc + timedelta(hours=12)
+            next_visit_code = generate_coupon_code("welcome", discount_pct=next_visit_pct, code_prefix="NEXT")
+            DEMO_COUPONS[next_visit_code] = {
+                "coupon_id": demo_coupon_id,
+                "store_id": store["id"],
+                "code": next_visit_code,
+                "reward_type": "percent_discount",
+                "discount_percent": next_visit_pct,
+                "flat_amount_inr": None,
+                "min_bill_inr": 0,
+                "freebie_label": None,
+                "personal_note": "Next Time You Can Have It — Guaranteed Visit #2 Gift Pass",
+                "is_jackpot": False,
+                "trigger_type": "welcome",
+                "issued_by": "system_auto",
+                "is_redeemed": False,
+                "redeemed_at": None,
+                "valid_from": next_visit_from,
+                "expires_at": now_utc + timedelta(days=30),
+                "customer_name": payload.name.strip(),
+                "masked_phone": mask_phone(normalized_phone),
+                "visit_count": visit_count,
+            }
+            code = next_visit_code
+        else:
+            code = generate_coupon_code("welcome", discount_pct=roll.discount_percent)
+            if not roll.is_better_luck:
+                DEMO_COUPONS[code] = {
+                    "coupon_id": demo_coupon_id,
+                    "store_id": store["id"],
+                    "code": code,
+                    "reward_type": "percent_discount",
+                    "discount_percent": roll.discount_percent,
+                    "flat_amount_inr": None,
+                    "min_bill_inr": 0,
+                    "freebie_label": None,
+                    "personal_note": None,
+                    "is_jackpot": roll.is_jackpot,
+                    "trigger_type": "welcome",
+                    "issued_by": "system_auto",
+                    "is_redeemed": False,
+                    "redeemed_at": None,
+                    "valid_from": now_utc,
+                    "expires_at": expires_at,
+                    "customer_name": payload.name.strip(),
+                    "masked_phone": mask_phone(normalized_phone),
+                    "visit_count": visit_count,
+                }
+
         preview = (
-            f"Thanks for visiting {store['name']}! Visit #2 guarantees 6%–10% OFF."
-            if roll.is_better_luck
-            else render_master_template(
-                "welcome_reward",
-                [payload.name.strip(), store["name"], f"{roll.discount_percent}% OFF", code, f"{expiry_mins} mins"],
+            f"Better luck next time at {store['name']}! Next time you can have {next_visit_pct}% OFF with code {next_visit_code} (valid 30 days on your next visit)."
+            if next_visit_code
+            else (
+                f"Thanks for visiting {store['name']}! Visit #2 guarantees 6%–10% OFF."
+                if roll.is_better_luck
+                else render_master_template(
+                    "welcome_reward",
+                    [payload.name.strip(), store["name"], f"{roll.discount_percent}% OFF", code, f"{expiry_mins} mins"],
+                )
             )
         )
         return CustomerCaptureResponse(
             customer_id=cust_id,
             customer_name=payload.name.strip(),
             masked_phone=mask_phone(normalized_phone),
-            coupon_id=f"demo-cp-{secrets.token_hex(4)}",
+            coupon_id=demo_coupon_id,
             coupon_code=code,
             discount_percent=roll.discount_percent,
             is_jackpot=roll.is_jackpot,
             is_better_luck=roll.is_better_luck,
             label=roll.label,
+            next_visit_coupon_code=next_visit_code,
+            next_visit_discount_percent=next_visit_pct,
+            next_visit_valid_from=next_visit_from,
             visit_count=visit_count,
             expiry_minutes=expiry_mins,
             already_claimed=False,
             expires_at=expires_at,
-            whatsapp_status="better_luck_no_voucher" if roll.is_better_luck else "demo_simulated",
+            whatsapp_status="demo_simulated" if next_visit_code or not roll.is_better_luck else "better_luck_no_voucher",
             whatsapp_preview=preview,
             is_demo_mode=True,
             store_name=store["name"],
@@ -343,6 +409,7 @@ async def capture_customer(
         )
 
     jackpots_today = get_jackpots_awarded_today(store["id"])
+    gift_mode = store.get("gift_reward_mode") or "weighted_custom"
     roll = roll_weighted_discount(
         min_discount=int(store.get("min_discount") or 1),
         max_discount=int(store.get("max_discount") or 20),
@@ -353,31 +420,37 @@ async def capture_customer(
         visit_count=visit_count,
         jackpots_awarded_today=jackpots_today,
         daily_jackpot_limit=int(store.get("daily_jackpot_limit") or 1),
+        gift_reward_mode=gift_mode,
     )
 
-    coupon = create_coupon_record(
-        store_id=store["id"],
-        customer_id=customer["id"],
-        trigger_type="welcome",
-        validity_minutes=expiry_mins,
-        reward_type="percent_discount",
-        discount_percent=roll.discount_percent,
-        is_jackpot=roll.is_jackpot,
-        issued_by="system_auto",
-        is_redeemed=roll.is_better_luck,
-    )
+    next_visit_code = None
+    next_visit_pct = None
+    next_visit_from = None
 
-    if roll.is_better_luck:
-        rendered_preview = f"Thanks for visiting {store['name']}! Visit #2 guarantees 6%–10% OFF."
-        wa_status = "better_luck_no_voucher"
-    else:
-        exp_str = f"{expiry_mins} mins"
+    if roll.is_better_luck and gift_mode == "better_luck_next_visit":
+        next_visit_pct = int(store.get("next_visit_reward_percent") or 8)
+        next_visit_from = datetime.now(timezone.utc) + timedelta(hours=12)
+        coupon = create_coupon_record(
+            store_id=store["id"],
+            customer_id=customer["id"],
+            trigger_type="welcome",
+            validity_days=30,
+            valid_from=next_visit_from,
+            reward_type="percent_discount",
+            discount_percent=next_visit_pct,
+            is_jackpot=False,
+            personal_note="Next Time You Can Have It — Guaranteed Next-Visit Gift Pass",
+            issued_by="system_auto",
+            is_redeemed=False,
+            code_prefix="NEXT",
+        )
+        next_visit_code = coupon["code"]
         body_params = [
             customer["name"],
             store["name"],
-            f"{roll.discount_percent}% OFF",
-            coupon["code"],
-            exp_str,
+            f"{next_visit_pct}% OFF (Next Visit)",
+            next_visit_code,
+            "Next Visit (30 days)",
         ]
         rendered_preview = render_master_template("welcome_reward", body_params)
         wa_result = await send_whatsapp_template(
@@ -391,6 +464,43 @@ async def capture_customer(
             coupon_id=coupon["id"],
         )
         wa_status = wa_result["status"]
+    else:
+        coupon = create_coupon_record(
+            store_id=store["id"],
+            customer_id=customer["id"],
+            trigger_type="welcome",
+            validity_minutes=expiry_mins,
+            reward_type="percent_discount",
+            discount_percent=roll.discount_percent,
+            is_jackpot=roll.is_jackpot,
+            issued_by="system_auto",
+            is_redeemed=roll.is_better_luck,
+        )
+
+        if roll.is_better_luck:
+            rendered_preview = f"Thanks for visiting {store['name']}! Visit #2 guarantees 6%–10% OFF."
+            wa_status = "better_luck_no_voucher"
+        else:
+            exp_str = f"{expiry_mins} mins"
+            body_params = [
+                customer["name"],
+                store["name"],
+                f"{roll.discount_percent}% OFF",
+                coupon["code"],
+                exp_str,
+            ]
+            rendered_preview = render_master_template("welcome_reward", body_params)
+            wa_result = await send_whatsapp_template(
+                store=store,
+                customer=customer,
+                template_name="welcome_reward",
+                body_params=body_params,
+                rendered_preview=rendered_preview,
+                trigger_type="welcome",
+                message_category="utility",
+                coupon_id=coupon["id"],
+            )
+            wa_status = wa_result["status"]
 
     return CustomerCaptureResponse(
         customer_id=customer["id"],
@@ -402,6 +512,9 @@ async def capture_customer(
         is_jackpot=roll.is_jackpot,
         is_better_luck=roll.is_better_luck,
         label=roll.label,
+        next_visit_coupon_code=next_visit_code,
+        next_visit_discount_percent=next_visit_pct,
+        next_visit_valid_from=next_visit_from,
         visit_count=visit_count,
         expiry_minutes=expiry_mins,
         already_claimed=False,

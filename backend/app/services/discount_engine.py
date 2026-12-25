@@ -38,6 +38,14 @@ def _weighted_pick(items: List[Dict[str, Any]]) -> Dict[str, Any]:
     return items[-1]
 
 
+DEFAULT_BETTER_LUCK_SLOTS: List[Dict[str, Any]] = [
+    {"label": "Better Luck Next Time", "discount_percent": 0, "weight": 40, "is_jackpot": False, "is_better_luck": True},
+    {"label": "5% OFF", "discount_percent": 5, "weight": 40, "is_jackpot": False, "is_better_luck": False},
+    {"label": "8% OFF", "discount_percent": 8, "weight": 15, "is_jackpot": False, "is_better_luck": False},
+    {"label": "15% Jackpot", "discount_percent": 15, "weight": 5, "is_jackpot": True, "is_better_luck": False},
+]
+
+
 def roll_weighted_discount(
     min_discount: int = 1,
     max_discount: int = 20,
@@ -48,22 +56,29 @@ def roll_weighted_discount(
     visit_count: int = 1,
     jackpots_awarded_today: int = 0,
     daily_jackpot_limit: int = 1,
+    gift_reward_mode: str = "weighted_custom",
 ) -> DiscountRoll:
     """
-    Generate a server-side discount roll.
-    - Default ratio is 95% safe / 5% jackpot (owner-configurable 50%..99%).
-    - Enforces daily_jackpot_limit (e.g., max 1 jackpot/day even if 100 customers visit).
-    - Supports custom_outcomes mode (including "Better Luck Next Time", 5%, etc.).
-    - Repeat-visitor progressive boost:
-        * Visit 2+: Never gets "Better Luck Next Time"; floor rises to 6%-10%.
-        * Visit 3+: Jackpot probability increases by +5% (still subject to daily_jackpot_limit).
+    Generate a server-side discount roll supporting the 3 Admin-enabled Gift/Reward Modes:
+    - better_luck_next_visit: Visit 1 may roll "Better Luck Next Time" (which issues a Next-Visit Pass); Visit 2+ guaranteed 6-10%.
+    - weighted_custom: Mandatory 95/5 weighted baseline + owner can customize slots (e.g. add Better Luck Next Time).
+    - standard_current: Standard weighted 95/5 instant 1-20% reward (never Better Luck Next Time).
     """
     jackpot_allowed = jackpots_awarded_today < max(0, int(daily_jackpot_limit))
 
-    # --- MODE A: OWNER CUSTOM OUTCOMES (e.g., Better Luck Next Time, 5%, 8%, 15%) ---
-    if discount_mode == "custom_outcomes" and custom_reward_slots:
+    effective_mode = discount_mode
+    effective_slots = custom_reward_slots
+    if gift_reward_mode == "standard_current":
+        effective_mode = "weighted_default"
+    elif gift_reward_mode == "better_luck_next_visit":
+        effective_mode = "custom_outcomes"
+        has_bl = bool(custom_reward_slots and any(bool(s.get("is_better_luck")) or int(s.get("discount_percent", 0)) == 0 for s in custom_reward_slots))
+        effective_slots = custom_reward_slots if has_bl else DEFAULT_BETTER_LUCK_SLOTS
+
+    # --- MODE A: CUSTOM OUTCOMES / BETTER LUCK ---
+    if effective_mode == "custom_outcomes" and effective_slots:
         pool: List[Dict[str, Any]] = []
-        for slot in custom_reward_slots:
+        for slot in effective_slots:
             pct_val = int(slot.get("discount_percent", 0))
             is_bl = bool(slot.get("is_better_luck")) or pct_val == 0
             is_jp = (bool(slot.get("is_jackpot")) or pct_val > safe_cap) and not is_bl
@@ -145,6 +160,7 @@ def simulate_rolls(
     custom_reward_slots: Optional[List[Dict[str, Any]]] = None,
     visit_count: int = 1,
     daily_jackpot_limit: int = 1000,
+    gift_reward_mode: str = "weighted_custom",
 ) -> SimulationStats:
     rolls = [
         roll_weighted_discount(
@@ -157,6 +173,7 @@ def simulate_rolls(
             visit_count=visit_count,
             jackpots_awarded_today=0,
             daily_jackpot_limit=daily_jackpot_limit,
+            gift_reward_mode=gift_reward_mode,
         )
         for _ in range(trials)
     ]

@@ -46,6 +46,8 @@ export interface PublicStoreInfo {
   max_discount: number;
   coupon_expiry_minutes: number;
   capture_mode: "qr_scan" | "cashier_manual";
+  gift_reward_mode: "better_luck_next_visit" | "weighted_custom" | "standard_current";
+  next_visit_reward_percent: number;
   discount_mode: "weighted_default" | "custom_outcomes";
   unique_qr_token?: string | null;
   is_trial_demo?: boolean;
@@ -77,6 +79,9 @@ export function captureCustomerQr(payload: {
     is_jackpot: boolean;
     is_better_luck: boolean;
     label?: string | null;
+    next_visit_coupon_code?: string | null;
+    next_visit_discount_percent?: number | null;
+    next_visit_valid_from?: string | null;
     visit_count: number;
     expiry_minutes: number;
     expires_at: string;
@@ -142,9 +147,10 @@ export interface CashierCouponDetails {
   freebie_label?: string | null;
   personal_note?: string | null;
   reward_badge: string;
-  status: "valid" | "redeemed" | "expired";
+  status: "valid" | "redeemed" | "expired" | "upcoming";
   is_redeemed: boolean;
   redeemed_at?: string | null;
+  valid_from?: string | null;
   expires_at: string;
   bill_amount_inr?: number | null;
   discount_amount_inr?: number | null;
@@ -277,6 +283,8 @@ export interface OwnerAnalyticsResponse {
     custom_business_type?: string | null;
     unique_qr_token?: string | null;
     capture_mode: "qr_scan" | "cashier_manual";
+    gift_reward_mode: "better_luck_next_visit" | "weighted_custom" | "standard_current";
+    next_visit_reward_percent: number;
     discount_mode: "weighted_default" | "custom_outcomes";
     custom_reward_slots: CustomRewardSlot[];
     min_discount: number;

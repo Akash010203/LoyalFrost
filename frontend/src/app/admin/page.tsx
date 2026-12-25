@@ -170,6 +170,8 @@ function SuperAdminView({
   const [waSender, setWaSender] = useState("");
   const [waPhoneId, setWaPhoneId] = useState("");
   const [captureMode, setCaptureMode] = useState<"qr_scan" | "cashier_manual">("qr_scan");
+  const [giftRewardMode, setGiftRewardMode] = useState<"better_luck_next_visit" | "weighted_custom" | "standard_current">("weighted_custom");
+  const [nextVisitPct, setNextVisitPct] = useState(8);
   const [subEnd, setSubEnd] = useState("2027-01-24");
   const [lat, setLat] = useState(23.2599);
   const [lng, setLng] = useState(77.4126);
@@ -208,6 +210,8 @@ function SuperAdminView({
         whatsapp_sender_phone: waSender || null,
         whatsapp_phone_number_id: waPhoneId || null,
         capture_mode: captureMode,
+        gift_reward_mode: giftRewardMode,
+        next_visit_reward_percent: nextVisitPct,
         subscription_end_date: subEnd || null,
       });
       setStores((prev) => [created, ...prev]);
@@ -228,6 +232,22 @@ function SuperAdminView({
     await updateAdminStore(token, s.id, { capture_mode: next });
     setStores(stores.map((x) => (x.id === s.id ? { ...x, capture_mode: next } : x)));
     setToast(`${s.name} switched to ${next === "qr_scan" ? "QR Scan ONLY" : "Cashier Manual ONLY"}.`);
+  };
+
+  const changeGiftMode = async (
+    s: any,
+    nextMode: "better_luck_next_visit" | "weighted_custom" | "standard_current"
+  ) => {
+    const token = await getAuthToken();
+    if (!token) return;
+    await updateAdminStore(token, s.id, { gift_reward_mode: nextMode });
+    setStores(stores.map((x) => (x.id === s.id ? { ...x, gift_reward_mode: nextMode } : x)));
+    const labels: Record<string, string> = {
+      better_luck_next_visit: "Option 1: Better Luck + Next-Visit Pass",
+      weighted_custom: "Option 2: 95/5 Mandatory + Custom Outcomes",
+      standard_current: "Option 3: Standard 95/5 Instant Rewards",
+    };
+    setToast(`${s.name} gift mode set to ${labels[nextMode]}.`);
   };
 
   const toggleActive = async (s: any) => {
@@ -345,7 +365,17 @@ function SuperAdminView({
               </select>
               <input type="date" value={subEnd} onChange={(e) => setSubEnd(e.target.value)} className="h-11 rounded-xl border border-[#E2E8F0] px-3 text-sm" />
             </div>
-            <input value={waPhoneId} onChange={(e) => setWaPhoneId(e.target.value)} placeholder="Optional Meta Phone Number ID" className="h-11 w-full max-w-md rounded-xl border border-[#E2E8F0] px-3.5 text-sm" />
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              <select value={giftRewardMode} onChange={(e) => setGiftRewardMode(e.target.value as any)} className="h-11 rounded-xl border border-[#E2E8F0] px-3 text-sm">
+                <option value="better_luck_next_visit">Gift Option 1: Better Luck + Next Time You Can Have It</option>
+                <option value="weighted_custom">Gift Option 2: 95/5 Mandatory + Owner Custom Outcomes</option>
+                <option value="standard_current">Gift Option 3: Standard 95/5 Instant Discounts &amp; Gift Cards</option>
+              </select>
+              {giftRewardMode === "better_luck_next_visit" && (
+                <input type="number" min={1} max={50} value={nextVisitPct} onChange={(e) => setNextVisitPct(Number(e.target.value))} placeholder="Next-Visit Reward % (e.g. 8)" className="h-11 rounded-xl border border-[#BFDBFE] bg-[#EFF6FF]/40 px-3.5 text-sm" />
+              )}
+              <input value={waPhoneId} onChange={(e) => setWaPhoneId(e.target.value)} placeholder="Optional Meta Phone Number ID" className="h-11 rounded-xl border border-[#E2E8F0] px-3.5 text-sm" />
+            </div>
             <ShopMapPicker lat={lat} lng={lng} onChange={(la, ln, c) => { setLat(la); setLng(ln); if (c) setCity(c); }} />
             <button type="submit" className="h-11 rounded-xl bg-[#0F172A] px-6 font-semibold text-white">Create Shop</button>
           </form>
@@ -392,6 +422,16 @@ function SuperAdminView({
                   <button type="button" onClick={() => toggleMode(s)} className="rounded-lg border border-[#BFDBFE] bg-[#EFF6FF] px-3 py-1.5 font-semibold text-[#0B63F6]">
                     {s.capture_mode === "cashier_manual" ? "System: Cashier Manual (No Gift Card)" : "System: Scanner (QR + Gift Cards)"}
                   </button>
+                  <select
+                    value={s.gift_reward_mode || "weighted_custom"}
+                    onChange={(e) => changeGiftMode(s, e.target.value as any)}
+                    className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 font-semibold text-amber-900"
+                    title="Select 1 of 3 Gift Card / Reward Modes for this shop"
+                  >
+                    <option value="better_luck_next_visit">Gift 1: Better Luck + Next Visit</option>
+                    <option value="weighted_custom">Gift 2: 95/5 + Custom Odds</option>
+                    <option value="standard_current">Gift 3: Standard 95/5 Instant</option>
+                  </select>
                   <button type="button" onClick={() => setQrModalStore(s)} className="rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 font-semibold">
                     Share QR
                   </button>

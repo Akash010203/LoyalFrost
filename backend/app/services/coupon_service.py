@@ -35,10 +35,11 @@ def generate_coupon_code(
     reward_type: str = "percent_discount",
     flat_amount_inr: Optional[int] = None,
     freebie_label: Optional[str] = None,
+    code_prefix: Optional[str] = None,
 ) -> str:
     """
     Generate anti-fraud unambiguous coupon codes:
-    - percent_discount: BDAY-07-K9M4 / WELC-12-X4P7 / BLNT-00-X4P7
+    - percent_discount: BDAY-07-K9M4 / WELC-12-X4P7 / BLNT-00-X4P7 / NEXT-08-K9M4
     - flat_gift_card:   GIFT-250-K8M4
     - freebie_item:     FREE-COF-X9R2
     """
@@ -49,10 +50,10 @@ def generate_coupon_code(
     if reward_type == "freebie_item":
         clean_tag = re.sub(r"[^A-Za-z]", "", (freebie_label or "PERK").upper())[:3] or "PRK"
         return f"FREE-{clean_tag}-{suffix}"
-    if discount_pct == 0:
+    if discount_pct == 0 and not code_prefix:
         return f"BLNT-00-{suffix}"
 
-    prefix = TRIGGER_PREFIX.get(trigger_type, "LOYL")
+    prefix = code_prefix or TRIGGER_PREFIX.get(trigger_type, "LOYL")
     pct = int(discount_pct or 5)
     return f"{prefix}-{pct:02d}-{suffix}"
 
@@ -98,6 +99,7 @@ def create_coupon_record(
     trigger_type: str,
     validity_days: int = 14,
     validity_minutes: Optional[int] = None,
+    valid_from: Optional[datetime] = None,
     reward_type: str = "percent_discount",
     discount_percent: Optional[int] = None,
     is_jackpot: bool = False,
@@ -108,6 +110,7 @@ def create_coupon_record(
     issued_by: str = "system_auto",
     manual_dispatch_id: Optional[str] = None,
     is_redeemed: bool = False,
+    code_prefix: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Persist a unique coupon row in Supabase with collision retry."""
     sb = get_supabase_client()
@@ -124,6 +127,7 @@ def create_coupon_record(
             reward_type=reward_type,
             flat_amount_inr=flat_amount_inr,
             freebie_label=freebie_label,
+            code_prefix=code_prefix,
         )
         row: Dict[str, Any] = {
             "store_id": store_id,
@@ -133,6 +137,7 @@ def create_coupon_record(
             "discount_percent": discount_percent,
             "is_jackpot": is_jackpot,
             "trigger_type": trigger_type,
+            "valid_from": (valid_from or now_utc).isoformat(),
             "expires_at": expires_at.isoformat(),
             "is_redeemed": is_redeemed,
             "flat_amount_inr": flat_amount_inr,
@@ -269,6 +274,15 @@ def redeem_coupon_atomic(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Coupon already redeemed at {coupon.get('redeemed_at')}.",
         )
+
+    valid_from_raw = coupon.get("valid_from")
+    if valid_from_raw:
+        vf_dt = datetime.fromisoformat(str(valid_from_raw).replace("Z", "+00:00"))
+        if vf_dt > datetime.now(timezone.utc):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Next-Visit Gift Pass unlocks on your next visit (valid from {vf_dt.astimezone(IST).strftime('%d %b, %I:%M %p IST')}).",
+            )
 
     expires_at = datetime.fromisoformat(coupon["expires_at"].replace("Z", "+00:00"))
     if expires_at < datetime.now(timezone.utc):

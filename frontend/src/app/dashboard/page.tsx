@@ -201,7 +201,9 @@ function OwnerDashboardView({
   const [dispatchPreview, setDispatchPreview] = useState<any>(null);
   const [sendingMsg, setSendingMsg] = useState(false);
 
-  // Discount settings (95/5 + daily cap + custom slots + simulation)
+  // Discount settings (95/5 + daily cap + custom slots + 3 Admin gift modes + simulation)
+  const [giftRewardMode, setGiftRewardMode] = useState<"better_luck_next_visit" | "weighted_custom" | "standard_current">("weighted_custom");
+  const [nextVisitPct, setNextVisitPct] = useState(8);
   const [discountMode, setDiscountMode] = useState<"weighted_default" | "custom_outcomes">("weighted_default");
   const [safePct, setSafePct] = useState(95);
   const [dailyCap, setDailyCap] = useState(1);
@@ -251,6 +253,8 @@ function OwnerDashboardView({
         setStaff(stf || []);
         setHistory(hist.items || []);
         if (ov?.store) {
+          setGiftRewardMode(ov.store.gift_reward_mode || "weighted_custom");
+          setNextVisitPct(ov.store.next_visit_reward_percent ?? 8);
           setDiscountMode(ov.store.discount_mode || "weighted_default");
           setSafePct(Math.round((ov.store.safe_weight ?? 0.95) * 100));
           setDailyCap(ov.store.daily_jackpot_limit ?? 1);
@@ -384,6 +388,7 @@ function OwnerDashboardView({
         min_discount: minDisc,
         safe_cap: safeCap,
         max_discount: maxDisc,
+        next_visit_reward_percent: nextVisitPct,
         custom_reward_slots: slots,
       });
       setToast("Discount rules & custom slots saved.");
@@ -950,11 +955,48 @@ function OwnerDashboardView({
 
         {tab === "rewards" && (
           <div className="lf-card rounded-2xl p-5 space-y-5 text-xs">
+            <div className="rounded-xl border border-[#BFDBFE] bg-[#EFF6FF] p-3.5 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="font-bold text-[#0F172A]">
+                  Active Admin Gift Mode:{" "}
+                  <span className="text-[#0B63F6]">
+                    {giftRewardMode === "better_luck_next_visit"
+                      ? "Option 1 — Better Luck Next Time + Guaranteed Next-Visit Pass"
+                      : giftRewardMode === "standard_current"
+                      ? "Option 3 — Standard 95/5 Instant Rewards (No Better Luck)"
+                      : "Option 2 — 95/5 Mandatory + Owner Custom Outcomes"}
+                  </span>
+                </p>
+                <p className="text-[11px] text-[#475569] mt-0.5">
+                  {giftRewardMode === "better_luck_next_visit"
+                    ? `First-time guests who land on Better Luck Next Time automatically receive a ${nextVisitPct}% OFF Next-Visit Pass usable on their next visit.`
+                    : giftRewardMode === "standard_current"
+                    ? "Your 95/5 weighted instant discount (1%–20%) & Gift Cards are locked by Admin with zero Better Luck outcomes."
+                    : "Mandatory 95/5 weighted engine is active, and you can customize outcomes below (including adding Better Luck Next Time)."}
+                </p>
+              </div>
+              {giftRewardMode === "better_luck_next_visit" && (
+                <div className="flex items-center gap-2 rounded-lg bg-white px-3 py-1.5 border border-[#BFDBFE]">
+                  <span className="font-semibold text-[#0F172A]">Next-Visit Pass %</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={50}
+                    value={nextVisitPct}
+                    onChange={(e) => setNextVisitPct(Number(e.target.value))}
+                    className="h-8 w-16 rounded border border-[#E2E8F0] px-2 text-center font-bold"
+                  />
+                </div>
+              )}
+            </div>
+
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-base font-bold text-[#0F172A]">95/5 Margin Engine, Daily Jackpot Cap &amp; Custom Outcomes</h2>
               <div className="flex gap-1.5 rounded-xl bg-[#F6F8FB] p-1 border border-[#E2E8F0]">
                 <button type="button" onClick={() => setDiscountMode("weighted_default")} className={`rounded-lg px-3 py-1.5 font-semibold ${discountMode === "weighted_default" ? "bg-[#0F172A] text-white" : "text-[#475569]"}`}>95/5 Weighted</button>
-                <button type="button" onClick={() => setDiscountMode("custom_outcomes")} className={`rounded-lg px-3 py-1.5 font-semibold ${discountMode === "custom_outcomes" ? "bg-[#0F172A] text-white" : "text-[#475569]"}`}>Custom Outcomes</button>
+                {giftRewardMode === "weighted_custom" && (
+                  <button type="button" onClick={() => setDiscountMode("custom_outcomes")} className={`rounded-lg px-3 py-1.5 font-semibold ${discountMode === "custom_outcomes" ? "bg-[#0F172A] text-white" : "text-[#475569]"}`}>Custom Outcomes</button>
+                )}
               </div>
             </div>
 
@@ -980,7 +1022,7 @@ function OwnerDashboardView({
               </div>
             </div>
 
-            {discountMode === "custom_outcomes" && (
+            {discountMode === "custom_outcomes" && giftRewardMode === "weighted_custom" && (
               <div className="space-y-2 rounded-xl border border-[#E2E8F0] p-4">
                 <div className="flex items-center justify-between">
                   <p className="font-bold text-[#0F172A]">Custom Outcome Slots (Visit #2+ automatically strips Better Luck)</p>

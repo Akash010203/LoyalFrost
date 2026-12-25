@@ -89,9 +89,10 @@ class CouponDetailsResponse(BaseModel):
     is_jackpot: bool = False
     trigger_type: str
     issued_by: str = "system_auto"
-    status: Literal["valid", "redeemed", "expired"]
+    status: Literal["valid", "redeemed", "expired", "upcoming"]
     is_redeemed: bool
     redeemed_at: Optional[datetime] = None
+    valid_from: Optional[datetime] = None
     expires_at: datetime
     bill_amount_inr: Optional[float] = None
     discount_amount_inr: Optional[float] = None

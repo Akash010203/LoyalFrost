@@ -122,6 +122,8 @@ def _serialize_store_settings(store: Dict[str, Any]) -> StoreSettingsResponse:
         whatsapp_waba_id=store.get("whatsapp_waba_id"),
         has_whatsapp_token=bool(store.get("whatsapp_access_token")),
         capture_mode=store.get("capture_mode") or "qr_scan",
+        gift_reward_mode=store.get("gift_reward_mode") or "weighted_custom",
+        next_visit_reward_percent=int(store.get("next_visit_reward_percent") or 8),
         is_trial_demo=bool(store.get("is_trial_demo", False)),
         trial_expires_at=store.get("trial_expires_at"),
         is_demo_mode=bool(store.get("is_demo_mode", True)),
@@ -366,6 +368,7 @@ def simulate_discount(
         custom_reward_slots=slots,
         visit_count=payload.visit_count,
         daily_jackpot_limit=payload.daily_jackpot_limit,
+        gift_reward_mode=store.get("gift_reward_mode") or "weighted_custom",
     )
 
 

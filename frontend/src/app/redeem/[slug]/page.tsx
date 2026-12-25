@@ -233,14 +233,42 @@ export default function CashierRedeemPage() {
               </p>
 
               {coupon && (
-                <div className={`rounded-xl border p-5 ${coupon.status === "valid" ? "border-emerald-300 bg-emerald-50" : "border-rose-300 bg-rose-50"}`}>
-                  <span className={`rounded-md px-2.5 py-1 text-[11px] font-bold uppercase text-white ${coupon.status === "valid" ? "bg-emerald-600" : "bg-rose-600"}`}>
-                    {coupon.status === "valid" ? "Valid Voucher" : coupon.status === "expired" ? "Expired" : "Already Used"}
+                <div
+                  className={`rounded-xl border p-5 ${
+                    coupon.status === "valid"
+                      ? "border-emerald-300 bg-emerald-50"
+                      : coupon.status === "upcoming"
+                      ? "border-amber-300 bg-amber-50"
+                      : "border-rose-300 bg-rose-50"
+                  }`}
+                >
+                  <span
+                    className={`rounded-md px-2.5 py-1 text-[11px] font-bold uppercase text-white ${
+                      coupon.status === "valid"
+                        ? "bg-emerald-600"
+                        : coupon.status === "upcoming"
+                        ? "bg-amber-600"
+                        : "bg-rose-600"
+                    }`}
+                  >
+                    {coupon.status === "valid"
+                      ? "Valid Voucher"
+                      : coupon.status === "upcoming"
+                      ? "Next-Visit Pass (Unlocks Next Visit)"
+                      : coupon.status === "expired"
+                      ? "Expired"
+                      : "Already Used"}
                   </span>
                   <h2 className="mt-2 text-2xl font-bold text-[#0F172A]">{coupon.reward_badge}</h2>
                   <p className="mt-1 text-xs text-[#475569]">
                     {coupon.customer_name} ({coupon.masked_phone}) · Visit #{coupon.visit_count} · Code: <code className="font-mono font-bold">{coupon.code}</code>
                   </p>
+                  {coupon.status === "upcoming" && (
+                    <p className="mt-2 rounded-lg border border-amber-200 bg-white px-3 py-2 text-xs font-medium text-amber-900">
+                      This &quot;Next Time You Can Have It&quot; gift pass unlocks on the customer&apos;s next visit
+                      {coupon.valid_from ? ` (from ${new Date(coupon.valid_from).toLocaleString()})` : ""}.
+                    </p>
+                  )}
 
                   {coupon.status === "valid" && (
                     <div className="mt-4 space-y-3">

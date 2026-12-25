@@ -252,6 +252,21 @@ function CustomerQrCaptureContent() {
                       : "Sent to your WhatsApp! Show this code at the billing desk."}
                   </p>
                 </>
+              ) : result.next_visit_coupon_code ? (
+                <div className="mt-3 space-y-2 rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-left">
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-amber-800">
+                    Next Time You Can Have It · Guaranteed Next-Visit Gift Pass
+                  </p>
+                  <p className="text-lg font-bold text-[#0F172A]">
+                    {result.next_visit_discount_percent}% OFF on Your Next Visit
+                  </p>
+                  <code className="inline-block rounded-lg border border-amber-300 bg-white px-3 py-1.5 font-mono text-sm font-bold text-[#0F172A]">
+                    {result.next_visit_coupon_code}
+                  </code>
+                  <p className="text-[11px] text-[#475569]">
+                    Valid ONLY at {store.name} · Unlocks after 12 hours on your next visit (valid 30 days). Also saved to your WhatsApp!
+                  </p>
+                </div>
               ) : (
                 <p className="mt-2 text-xs text-[#475569]">
                   Visit #2 guarantees <b>6%–10% OFF</b> with zero Better Luck Next Time!

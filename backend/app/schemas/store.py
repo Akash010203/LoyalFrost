@@ -17,6 +17,7 @@ BusinessType = Literal[
 
 CaptureMode = Literal["qr_scan", "cashier_manual"]
 DiscountMode = Literal["weighted_default", "custom_outcomes"]
+GiftRewardMode = Literal["better_luck_next_visit", "weighted_custom", "standard_current"]
 
 
 class CustomRewardSlot(BaseModel):
@@ -47,6 +48,8 @@ class StorePublicResponse(BaseModel):
     coupon_validity_days: int
     coupon_expiry_minutes: int = 10
     capture_mode: CaptureMode = "qr_scan"
+    gift_reward_mode: GiftRewardMode = "weighted_custom"
+    next_visit_reward_percent: int = 8
     discount_mode: DiscountMode = "weighted_default"
     unique_qr_token: Optional[str] = None
     is_trial_demo: bool = False
@@ -108,6 +111,7 @@ class StoreSettingsUpdate(BaseModel):
     safe_cap: Optional[int] = Field(default=None, ge=1, le=95)
     safe_weight: Optional[float] = Field(default=None, gt=0.0, le=1.0)
     discount_mode: Optional[DiscountMode] = None
+    next_visit_reward_percent: Optional[int] = Field(default=None, ge=1, le=95)
     custom_reward_slots: Optional[List[CustomRewardSlot]] = None
     daily_jackpot_limit: Optional[int] = Field(default=None, ge=0, le=50)
     coupon_expiry_minutes: Optional[int] = Field(default=None, ge=5, le=1440)

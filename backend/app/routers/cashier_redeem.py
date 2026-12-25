@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.core.demo_state import (
+    DEMO_COUPONS,
     DEMO_CUSTOMERS,
     find_demo_store_by_id,
     find_demo_store_by_slug,
@@ -38,45 +39,18 @@ router = APIRouter(prefix="/api/v1/cashier", tags=["Cashier Redeem"])
 cashier_bearer = HTTPBearer(auto_error=False)
 IST = ZoneInfo("Asia/Kolkata")
 
-_DEMO_COUPONS: Dict[str, Dict[str, Any]] = {
-    "WELC-08-K9M4": {
-        "coupon_id": "demo-cp-1",
-        "code": "WELC-08-K9M4",
-        "reward_type": "percent_discount",
-        "discount_percent": 8,
-        "flat_amount_inr": None,
-        "min_bill_inr": 0,
-        "freebie_label": None,
-        "personal_note": "Welcome brew perk",
-        "is_jackpot": False,
-        "trigger_type": "welcome",
-        "issued_by": "system_auto",
-        "is_redeemed": False,
-        "redeemed_at": None,
-        "customer_name": "Aarav Sharma",
-        "masked_phone": "+91 XXXXX-3210",
-        "visit_count": 1,
-    },
-    "GIFT-250-P4X7": {
-        "coupon_id": "demo-cp-2",
-        "code": "GIFT-250-P4X7",
-        "reward_type": "flat_gift_card",
-        "discount_percent": None,
-        "flat_amount_inr": 250,
-        "min_bill_inr": 799,
-        "freebie_label": None,
-        "personal_note": "VIP Gift Card",
-        "is_jackpot": False,
-        "trigger_type": "festival_campaign",
-        "issued_by": "owner_manual",
-        "is_redeemed": False,
-        "redeemed_at": None,
-        "customer_name": "Priya Verma",
-        "masked_phone": "+91 XXXXX-7741",
-        "visit_count": 3,
-    },
-}
 _DEMO_TODAY: List[TodayRedemptionItem] = []
+
+
+def _parse_dt(value: Any, fallback: Optional[datetime] = None) -> Optional[datetime]:
+    if value is None:
+        return fallback
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    if isinstance(value, str):
+        dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+    return fallback
 
 
 def _require_cashier(
@@ -177,17 +151,41 @@ def cashier_verify_coupon(
 
     if is_placeholder_supabase():
         q = payload.query.strip().upper()
-        cp = _DEMO_COUPONS.get(q)
-        if not cp and q.endswith("3210"):
-            cp = _DEMO_COUPONS["WELC-08-K9M4"]
-        if not cp and q.endswith("7741"):
-            cp = _DEMO_COUPONS["GIFT-250-P4X7"]
+        q_digits = "".join(ch for ch in q if ch.isdigit())
+        cp = None
+        wrong_store = False
+        for candidate in DEMO_COUPONS.values():
+            matched_code = candidate["code"].upper() == q
+            matched_phone = bool(q_digits and len(q_digits) >= 4 and candidate["masked_phone"].endswith(q_digits[-4:]))
+            if matched_code or matched_phone:
+                if candidate["store_id"] == store["id"]:
+                    cp = candidate
+                    break
+                wrong_store = True
+
         if not cp:
+            if wrong_store:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Voucher belongs to a different store (single-store lock).",
+                )
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="Demo voucher not found. Try WELC-08-K9M4, GIFT-250-P4X7, or 3210.",
             )
-        exp = datetime.now(timezone.utc) + timedelta(minutes=10)
+
+        now_utc = datetime.now(timezone.utc)
+        vf = _parse_dt(cp.get("valid_from"))
+        exp = _parse_dt(cp.get("expires_at"), now_utc + timedelta(minutes=10))
+        if cp["is_redeemed"]:
+            cp_status = "redeemed"
+        elif vf and vf > now_utc:
+            cp_status = "upcoming"
+        elif exp and exp < now_utc:
+            cp_status = "expired"
+        else:
+            cp_status = "valid"
+
         return CouponDetailsResponse(
             coupon_id=cp["coupon_id"],
             code=cp["code"],
@@ -201,9 +199,10 @@ def cashier_verify_coupon(
             is_jackpot=cp["is_jackpot"],
             trigger_type=cp["trigger_type"],
             issued_by=cp["issued_by"],
-            status="redeemed" if cp["is_redeemed"] else "valid",
+            status=cp_status,
             is_redeemed=cp["is_redeemed"],
             redeemed_at=cp["redeemed_at"],
+            valid_from=vf,
             expires_at=exp,
             customer_name=cp["customer_name"],
             masked_phone=cp["masked_phone"],
@@ -212,11 +211,15 @@ def cashier_verify_coupon(
 
     coupon = verify_coupon_lookup(session["store_id"], payload.query)
     customer = coupon.get("customers") or {}
-    expires_at = datetime.fromisoformat(coupon["expires_at"].replace("Z", "+00:00"))
+    now_utc = datetime.now(timezone.utc)
+    valid_from = _parse_dt(coupon.get("valid_from"))
+    expires_at = _parse_dt(coupon.get("expires_at"), now_utc + timedelta(minutes=10))
 
     if coupon.get("is_redeemed"):
         coupon_status = "redeemed"
-    elif expires_at < datetime.now(timezone.utc):
+    elif valid_from and valid_from > now_utc:
+        coupon_status = "upcoming"
+    elif expires_at and expires_at < now_utc:
         coupon_status = "expired"
     else:
         coupon_status = "valid"
@@ -237,6 +240,7 @@ def cashier_verify_coupon(
         status=coupon_status,
         is_redeemed=bool(coupon.get("is_redeemed", False)),
         redeemed_at=coupon.get("redeemed_at"),
+        valid_from=valid_from,
         expires_at=coupon["expires_at"],
         bill_amount_inr=coupon.get("bill_amount_inr"),
         discount_amount_inr=coupon.get("discount_amount_inr"),
@@ -262,17 +266,32 @@ def cashier_redeem_coupon(
         )
 
     if is_placeholder_supabase():
-        cp = next((c for c in _DEMO_COUPONS.values() if c["coupon_id"] == payload.coupon_id), None)
+        cp = next(
+            (c for c in DEMO_COUPONS.values() if c["coupon_id"] == payload.coupon_id and c["store_id"] == store["id"]),
+            None,
+        )
         if not cp:
-            raise HTTPException(status_code=404, detail="Coupon not found.")
+            raise HTTPException(status_code=404, detail="Coupon not found for this store.")
         if cp["is_redeemed"]:
             raise HTTPException(status_code=409, detail="Coupon already redeemed.")
+        now_dt = datetime.now(timezone.utc)
+        vf = _parse_dt(cp.get("valid_from"))
+        exp = _parse_dt(cp.get("expires_at"))
+        if vf and vf > now_dt:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="This Next-Visit Gift Pass unlocks on your next visit.",
+            )
+        if exp and exp < now_dt:
+            raise HTTPException(
+                status_code=status.HTTP_410_GONE,
+                detail="Coupon expired.",
+            )
         if payload.bill_amount_inr is not None and cp["min_bill_inr"] > 0 and payload.bill_amount_inr < cp["min_bill_inr"]:
             raise HTTPException(status_code=422, detail=f"Minimum bill amount of ₹{cp['min_bill_inr']} is required.")
         math = compute_bill_discount(
             cp["reward_type"], payload.bill_amount_inr, cp["discount_percent"], cp["flat_amount_inr"], cp["min_bill_inr"]
         )
-        now_dt = datetime.now(timezone.utc)
         cp["is_redeemed"] = True
         cp["redeemed_at"] = now_dt
         cp["visit_count"] += 1

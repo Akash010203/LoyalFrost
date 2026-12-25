@@ -23,6 +23,9 @@ class CustomerCaptureResponse(BaseModel):
     is_jackpot: bool
     is_better_luck: bool = False
     label: Optional[str] = None
+    next_visit_coupon_code: Optional[str] = None
+    next_visit_discount_percent: Optional[int] = None
+    next_visit_valid_from: Optional[datetime] = None
     visit_count: int = 1
     expiry_minutes: int = 10
     already_claimed: bool

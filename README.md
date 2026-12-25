@@ -3,7 +3,7 @@
 ## Stack
 - **Frontend:** Next.js 15 (App Router, TypeScript `.tsx`, Tailwind CSS), Clerk Auth (`@clerk/nextjs`), Leaflet + ArcGIS World Street Map, `qrcode`
 - **Backend:** Python 3.11+ FastAPI, Pydantic v2, Clerk JWKS (`PyJWT[crypto]`), `bcrypt`, `APScheduler` (Asia/Kolkata), `openpyxl`, `httpx` (Meta WhatsApp Cloud API v21.0)
-- **Database:** Supabase PostgreSQL (`supabase/migrations/001`–`004`)
+- **Database:** Supabase PostgreSQL (`supabase/migrations/001`–`006`)
 
 ## Supabase Migrations
 Run in order in the Supabase SQL Editor:
@@ -12,6 +12,7 @@ Run in order in the Supabase SQL Editor:
 3. `supabase/migrations/003_locations_and_cashier_staff.sql`
 4. `supabase/migrations/004_master_saas_v2.sql`
 5. `supabase/migrations/005_auto_retention_media.sql`
+6. `supabase/migrations/006_three_gift_modes.sql`
 
 ## Routes
 - `/` — Landing page, live QR hero card, and 1-Day Owner Trial CTA

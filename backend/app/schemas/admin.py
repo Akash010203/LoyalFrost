@@ -32,6 +32,8 @@ class AdminCreateStoreRequest(BaseModel):
     whatsapp_phone_number_id: Optional[str] = None
     whatsapp_access_token: Optional[str] = None
     capture_mode: str = Field(default="qr_scan", pattern=r"^(qr_scan|cashier_manual)$")
+    gift_reward_mode: str = Field(default="weighted_custom", pattern=r"^(better_luck_next_visit|weighted_custom|standard_current)$")
+    next_visit_reward_percent: int = Field(default=8, ge=1, le=95)
     subscription_end_date: Optional[str] = None
     daily_jackpot_limit: int = Field(default=1, ge=0, le=50)
     monthly_message_cap: int = Field(default=500, ge=50, le=100000)
@@ -43,6 +45,8 @@ class AdminUpdateStoreRequest(BaseModel):
     is_demo_mode: Optional[bool] = None
     monthly_message_cap: Optional[int] = Field(default=None, ge=10, le=100000)
     capture_mode: Optional[str] = Field(default=None, pattern=r"^(qr_scan|cashier_manual)$")
+    gift_reward_mode: Optional[str] = Field(default=None, pattern=r"^(better_luck_next_visit|weighted_custom|standard_current)$")
+    next_visit_reward_percent: Optional[int] = Field(default=None, ge=1, le=95)
     whatsapp_sender_phone: Optional[str] = None
     whatsapp_phone_number_id: Optional[str] = None
     whatsapp_access_token: Optional[str] = None
@@ -72,6 +76,8 @@ class AdminStoreSummary(BaseModel):
     whatsapp_sender_phone: Optional[str] = None
     whatsapp_phone_number_id: Optional[str] = None
     capture_mode: str = "qr_scan"
+    gift_reward_mode: str = "weighted_custom"
+    next_visit_reward_percent: int = 8
     subscription_end_date: Optional[str] = None
     daily_jackpot_limit: int = 1
     is_active: bool
