@@ -45,7 +45,7 @@ textarea {
   min-height: 100dvh;
 }
 
-@media (max-width: 640px) {
+@media (max-width: 767px) {
   input,
   select,
   textarea {
@@ -61,6 +61,10 @@ textarea {
   .lf-card-elevated {
     border-radius: 1rem;
   }
+}
+
+.pb-safe {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
 }
 
 .lf-card {
@@ -81,4 +85,28 @@ textarea {
 .no-scrollbar {
   -ms-overflow-style: none;
   scrollbar-width: none;
+}
+
+.lf-glass-shine {
+  position: relative;
+  overflow: hidden;
+}
+
+.lf-glass-shine::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  transform: translateX(-110%) skewX(-20deg);
+  background: linear-gradient(
+    90deg,
+    transparent,
+    rgba(255, 255, 255, 0.38),
+    transparent
+  );
+  transition: transform 0.65s cubic-bezier(0.22, 1, 0.36, 1);
+  pointer-events: none;
+}
+
+.lf-glass-shine:hover::after {
+  transform: translateX(110%) skewX(-20deg);
 }

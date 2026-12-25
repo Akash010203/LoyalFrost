@@ -176,9 +176,6 @@ export default function CashierRedeemPage() {
           <p className="mt-1 text-xs text-[#475569]">
             Enter 4-digit PIN for <span className="font-mono font-semibold">{slug}</span>
           </p>
-          <div className="mt-3 rounded-xl border border-[#BFDBFE] bg-[#EFF6FF] px-3 py-2 text-xs text-[#0B63F6]">
-            Demo 4-Digit Cashier PIN: <code className="font-mono text-sm font-bold">1234</code>
-          </div>
           {error && <p className="mt-3 rounded-lg bg-rose-50 p-2 text-xs font-medium text-rose-700">{error}</p>}
           <div className="my-5 flex justify-center gap-3">
             {[0, 1, 2, 3].map((i) => (
@@ -201,13 +198,6 @@ export default function CashierRedeemPage() {
               )
             )}
           </div>
-          <button
-            type="button"
-            onClick={() => submitPin("1234")}
-            className="mt-3 h-11 w-full rounded-xl bg-[#0F172A] text-xs font-semibold text-white hover:bg-slate-800"
-          >
-            Quick Unlock with Demo PIN (1234)
-          </button>
         </div>
       </div>
     );
@@ -253,13 +243,9 @@ export default function CashierRedeemPage() {
                 <p className="text-xs text-[#64748B]">Scanner System is active — enter the customer&apos;s code or last 4 phone digits.</p>
               </div>
               <form onSubmit={handleVerify} className="flex flex-col gap-2 sm:flex-row">
-                <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Coupon code (e.g. WELC-08-K9M4) or last 4 digits" className="h-11 flex-1 rounded-xl border border-[#E2E8F0] bg-white px-4 text-sm outline-none focus:border-[#0B63F6]" />
+                <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Coupon code or last 4 digits" className="h-11 flex-1 rounded-xl border border-[#E2E8F0] bg-white px-4 text-sm outline-none focus:border-[#0B63F6]" />
                 <button type="submit" className="h-11 rounded-xl bg-[#0B63F6] px-6 text-sm font-semibold text-white hover:bg-[#0952CC]">Verify</button>
               </form>
-              <p className="text-[11px] text-[#64748B]">
-                Demo vouchers: <code className="font-mono font-semibold text-[#0F172A]">WELC-08-K9M4</code> (8% OFF) ·{" "}
-                <code className="font-mono font-semibold text-[#0F172A]">GIFT-250-P4X7</code> (₹250 Gift Card, min ₹799)
-              </p>
 
               {coupon && (
                 <div

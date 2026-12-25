@@ -9,6 +9,11 @@ const inter = Inter({ subsets: ["latin"], weight: ["400", "500", "600", "700"] }
 export const metadata: Metadata = {
   title: "LoyalFrost — Local Shop Loyalty & WhatsApp Retention",
   description: "QR-to-WhatsApp loyalty, weighted rewards, and automated retention for local shops.",
+  appleWebApp: {
+    capable: true,
+    statusBarStyle: "default",
+    title: "LoyalFrost",
+  },
 };
 
 export const viewport: Viewport = {

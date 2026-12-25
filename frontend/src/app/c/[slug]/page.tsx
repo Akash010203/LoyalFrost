@@ -287,6 +287,9 @@ function CustomerQrCaptureContent() {
                   onPointerUp={() => {
                     scratchingRef.current = false;
                   }}
+                  onPointerCancel={() => {
+                    scratchingRef.current = false;
+                  }}
                   className="absolute inset-0 h-full w-full cursor-pointer touch-none"
                 />
               )}
@@ -296,16 +299,19 @@ function CustomerQrCaptureContent() {
                 Tap to Reveal Voucher
               </button>
             ) : (
-              store.google_review_url && (
-                <a
-                  href={store.google_review_url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex h-11 w-full items-center justify-center rounded-xl border border-[#E2E8F0] bg-white text-xs font-semibold text-[#0F172A] hover:border-[#0B63F6]"
-                >
-                  Love {store.name}? Leave a Quick Google Review →
-                </a>
-              )
+              <a
+                href={
+                  store.google_review_url ||
+                  `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
+                    `${store.name} ${store.city || ""}`.trim()
+                  )}`
+                }
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex h-11 w-full items-center justify-center rounded-xl border border-[#BFDBFE] bg-[#EFF6FF] text-xs font-semibold text-[#0B63F6] hover:bg-[#0B63F6] hover:text-white transition"
+              >
+                Love {store.name}? Leave a Quick Google Review →
+              </a>
             )}
           </div>
         )}

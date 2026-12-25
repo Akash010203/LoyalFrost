@@ -107,6 +107,7 @@ function SuperAdminView({
   const [ownerPhone, setOwnerPhone] = useState("");
   const [waSender, setWaSender] = useState("");
   const [waPhoneId, setWaPhoneId] = useState("");
+  const [googleReviewUrl, setGoogleReviewUrl] = useState("");
   const [captureMode, setCaptureMode] = useState<"qr_scan" | "cashier_manual">("qr_scan");
   const [giftRewardMode, setGiftRewardMode] = useState<"better_luck_next_visit" | "weighted_custom" | "standard_current">("weighted_custom");
   const [nextVisitPct, setNextVisitPct] = useState(8);
@@ -149,6 +150,7 @@ function SuperAdminView({
         owner_phone_e164: ownerPhone || null,
         whatsapp_sender_phone: waSender || null,
         whatsapp_phone_number_id: waPhoneId || null,
+        google_review_url: googleReviewUrl.trim() || null,
         capture_mode: captureMode,
         gift_reward_mode: giftRewardMode,
         next_visit_reward_percent: nextVisitPct,
@@ -374,6 +376,7 @@ function SuperAdminView({
                 <input type="number" min={1} max={50} value={nextVisitPct} onChange={(e) => setNextVisitPct(Number(e.target.value))} placeholder="Next-Visit Reward % (e.g. 8)" className="h-11 rounded-xl border border-[#BFDBFE] bg-[#EFF6FF]/40 px-3.5 text-sm" />
               )}
               <input value={waPhoneId} onChange={(e) => setWaPhoneId(e.target.value)} placeholder="Optional Meta Phone Number ID" className="h-11 rounded-xl border border-[#E2E8F0] px-3.5 text-sm" />
+              <input value={googleReviewUrl} onChange={(e) => setGoogleReviewUrl(e.target.value)} placeholder="Google Review Link (optional)" className="h-11 rounded-xl border border-[#E2E8F0] px-3.5 text-sm sm:col-span-2 lg:col-span-3" />
             </div>
             <div className="grid grid-cols-1 gap-3 rounded-xl border border-[#BFDBFE] bg-[#EFF6FF]/40 p-3 sm:grid-cols-3 items-center">
               <div>
@@ -459,13 +462,13 @@ function SuperAdminView({
                   <button type="button" onClick={() => toggleDemo(s)} className="rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 font-semibold">
                     {view.is_demo_mode ? "Demo" : "Live WA"}
                   </button>
-                  <button type="button" onClick={() => toggleMode(s)} className="rounded-lg border border-[#BFDBFE] bg-[#EFF6FF] px-3 py-1.5 font-semibold text-[#0B63F6]">
+                  <button type="button" onClick={() => toggleMode(s)} className="max-w-full rounded-lg border border-[#BFDBFE] bg-[#EFF6FF] px-3 py-1.5 text-left font-semibold text-[#0B63F6]">
                     {view.capture_mode === "cashier_manual" ? "System: Cashier Manual (No Gift Card)" : "System: Scanner (QR + Gift Cards)"}
                   </button>
                   <select
                     value={view.gift_reward_mode || "weighted_custom"}
                     onChange={(e) => changeGiftMode(s, e.target.value as any)}
-                    className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 font-semibold text-amber-900"
+                    className="max-w-full rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 font-semibold text-amber-900"
                     title="Select 1 of 3 Gift Card / Reward Modes for this shop"
                   >
                     <option value="better_luck_next_visit">Gift 1: Better Luck + Next Visit</option>
@@ -512,6 +515,13 @@ function SuperAdminView({
           </div>
         </div>
       </main>
+
+      <nav className="pb-safe fixed inset-x-3 bottom-2 z-40 flex items-center justify-around rounded-2xl border border-white/75 bg-gradient-to-r from-white/80 via-[#EFF6FF]/75 to-white/80 px-2 pt-1.5 backdrop-blur-2xl shadow-[inset_0_1px_0_rgba(255,255,255,0.95),0_12px_32px_-8px_rgba(15,23,42,0.16)] md:hidden text-[11px] font-medium">
+        <Link href="/" className="flex flex-col items-center justify-center rounded-xl px-3.5 py-1.5 text-[#475569] transition hover:bg-white/60 hover:text-[#0F172A]">Home</Link>
+        <Link href="/dashboard" className="flex flex-col items-center justify-center rounded-xl px-3.5 py-1.5 text-[#475569] transition hover:bg-white/60 hover:text-[#0F172A]">Portal</Link>
+        <Link href="/redeem" className="flex flex-col items-center justify-center rounded-xl px-3.5 py-1.5 text-[#475569] transition hover:bg-white/60 hover:text-[#0F172A]">Cashier</Link>
+        <Link href="/admin" className="flex flex-col items-center justify-center rounded-xl border border-[#BFDBFE]/80 bg-gradient-to-b from-white to-[#EFF6FF] px-3.5 py-1.5 font-semibold text-[#0B63F6] shadow-[inset_0_1px_0_rgba(255,255,255,1),0_4px_10px_-4px_rgba(11,99,246,0.28)]">Admin</Link>
+      </nav>
     </div>
   );
 }
