@@ -11,14 +11,15 @@ Run in order in the Supabase SQL Editor:
 2. `supabase/migrations/002_messaging_and_giftcards.sql`
 3. `supabase/migrations/003_locations_and_cashier_staff.sql`
 4. `supabase/migrations/004_master_saas_v2.sql`
+5. `supabase/migrations/005_auto_retention_media.sql`
 
 ## Routes
 - `/` — Landing page, live QR hero card, and 1-Day Owner Trial CTA
 - `/demo` — Self-serve 24-hour owner trial store creator (`POST /api/v1/demo/start-1day-trial`)
-- `/c/[slug]?qr={unique_qr_token}` — Strictly isolated mobile QR capture (10-min expiry, dark-foil scratch card)
-- `/redeem/[slug]` — Strictly isolated Cashier counter (4–6 digit PIN, live bill math, manual capture when enabled)
-- `/dashboard/login` & `/dashboard` — Clerk-authenticated Owner Portal (KPIs, AI messaging + image header, 95/5 & custom slots, Unique QR, Cashier PIN & staff, `.xlsx` export)
-- `/admin` — Clerk Super-Admin Cockpit (`SUPER_ADMIN_EMAILS`)
+- `/c/[slug]?qr={unique_qr_token}` — Strictly isolated mobile QR capture (Name, 10-digit WhatsApp, Birthday — zero login, 10-min expiry)
+- `/redeem/[slug]` — Strictly isolated Cashier counter (4-digit PIN — demo PIN `1234`, live bill math, manual capture when enabled)
+- `/dashboard/login` & `/dashboard` — Owner Portal (Clerk-authenticated when Clerk keys are configured; 4-digit Demo PIN `1234` while Clerk keys are pending)
+- `/admin` — Super-Admin Cockpit (Clerk `SUPER_ADMIN_EMAILS` when Clerk keys are configured; 4-digit Demo PIN `1234` while Clerk keys are pending)
 
 ## Quick Start
 ### 1. Backend (FastAPI)

@@ -73,6 +73,13 @@ class StoreSettingsResponse(StorePublicResponse):
     whatsapp_waba_id: Optional[str] = None
     has_whatsapp_token: bool = False
     auto_retention_enabled: bool = True
+    auto_birthday_enabled: bool = True
+    auto_inactivity_enabled: bool = True
+    auto_expiry_nudge_enabled: bool = True
+    auto_include_discount: bool = True
+    auto_link_custom_odds: bool = True
+    auto_birthday_image_url: Optional[str] = None
+    auto_reminder_image_url: Optional[str] = None
     inactivity_trigger_days: int = 30
     max_auto_messages_per_month: int = 1
     min_days_between_any_promo: int = 14
@@ -136,7 +143,18 @@ class StoreSettingsUpdate(BaseModel):
 
 class AutomationRulesUpdate(BaseModel):
     auto_retention_enabled: Optional[bool] = None
+    auto_birthday_enabled: Optional[bool] = None
+    auto_inactivity_enabled: Optional[bool] = None
+    auto_expiry_nudge_enabled: Optional[bool] = None
+    auto_include_discount: Optional[bool] = None
+    auto_link_custom_odds: Optional[bool] = None
+    auto_birthday_image_url: Optional[str] = Field(default=None, max_length=600)
+    auto_reminder_image_url: Optional[str] = Field(default=None, max_length=600)
+    birthday_advance_days: Optional[int] = Field(default=None, ge=0, le=14)
     inactivity_trigger_days: Optional[int] = Field(default=None, ge=1, le=365)
+    min_discount: Optional[int] = Field(default=None, ge=1, le=95)
+    max_discount: Optional[int] = Field(default=None, ge=1, le=95)
+    safe_cap: Optional[int] = Field(default=None, ge=1, le=95)
     max_auto_messages_per_month: Optional[int] = Field(default=None, ge=1, le=4)
     min_days_between_any_promo: Optional[int] = Field(default=None, ge=3, le=90)
     quiet_hours_start: Optional[int] = Field(default=None, ge=0, le=23)

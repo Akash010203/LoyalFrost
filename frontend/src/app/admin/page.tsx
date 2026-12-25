@@ -1,26 +1,159 @@
 "use client";
-import { useEffect, useState } from "react";
+import { ReactNode, useCallback, useEffect, useState } from "react";
 import { useAuth, UserButton } from "@clerk/nextjs";
 import dynamic from "next/dynamic";
 import Image from "next/image";
 import Link from "next/link";
 import { QrCodeCanvas } from "@/components/QrCodeCanvas";
-import { createAdminStore, getAdminOverview, listAdminStores, updateAdminStore } from "@/lib/apiClient";
-
-import { ClerkSetupNotice } from "@/components/ClerkSetupNotice";
+import {
+  adminDemoAuth,
+  createAdminStore,
+  getAdminOverview,
+  listAdminStores,
+  updateAdminStore,
+} from "@/lib/apiClient";
 import { isClerkConfigured } from "@/lib/clerkConfig";
 
 const ShopMapPicker = dynamic(() => import("@/components/ShopMapPicker").then((m) => m.ShopMapPicker), { ssr: false });
 
 export default function SuperAdminPage() {
   if (!isClerkConfigured()) {
-    return <ClerkSetupNotice title="Agency Super-Admin (Clerk)" />;
+    return <SuperAdminDemoGate />;
   }
   return <SuperAdminWithClerk />;
 }
 
 function SuperAdminWithClerk() {
   const { getToken } = useAuth();
+  const stableGetToken = useCallback(() => getToken(), [getToken]);
+  return (
+    <SuperAdminView
+      getAuthToken={stableGetToken}
+      badgeLabel="Super Admin"
+      authControl={<UserButton />}
+    />
+  );
+}
+
+function SuperAdminDemoGate() {
+  const [demoToken, setDemoToken] = useState<string | null>(null);
+  const [pin, setPin] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    const saved = sessionStorage.getItem("lf_demo_admin_token");
+    if (saved) setDemoToken(saved);
+  }, []);
+
+  const unlockWithPin = async (pinValue: string) => {
+    if (pinValue.length !== 4) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await adminDemoAuth(pinValue);
+      sessionStorage.setItem("lf_demo_admin_token", res.access_token);
+      setDemoToken(res.access_token);
+    } catch (err: any) {
+      setError(err.message || "Incorrect 4-digit Admin Demo PIN.");
+      setPin("");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handlePinDigit = (digit: string) => {
+    setError(null);
+    const next = (pin + digit).slice(0, 4);
+    setPin(next);
+    if (next.length === 4) {
+      unlockWithPin(next);
+    }
+  };
+
+  const getDemoToken = useCallback(async () => demoToken, [demoToken]);
+
+  if (!demoToken) {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center bg-[#F6F8FB] px-4 py-8">
+        <Link href="/" className="mb-6">
+          <Image src="/assets/loyalfrost-logo-full.png" alt="LoyalFrost" width={160} height={36} className="h-8 w-auto" />
+        </Link>
+        <div className="w-full max-w-sm lf-card-elevated rounded-3xl p-6 text-center space-y-4">
+          <div>
+            <span className="inline-block rounded-full bg-[#0F172A] px-3 py-1 text-[11px] font-semibold text-white">
+              Super Admin Demo Mode (Clerk Pending)
+            </span>
+            <h1 className="mt-2 text-xl font-bold text-[#0F172A]">Agency Admin 4-Digit PIN</h1>
+            <p className="mt-1 text-xs text-[#475569]">
+              Demo 4-Digit Admin PIN: <code className="rounded bg-[#EFF6FF] px-1.5 py-0.5 font-mono font-bold text-[#0B63F6]">1234</code>
+            </p>
+          </div>
+          {error && <p className="rounded-lg bg-rose-50 p-2 text-xs font-medium text-rose-700">{error}</p>}
+          <div className="flex justify-center gap-3 py-1">
+            {[0, 1, 2, 3].map((i) => (
+              <div
+                key={i}
+                className={`h-3.5 w-3.5 rounded-full border-2 ${
+                  pin.length > i ? "border-[#0B63F6] bg-[#0B63F6]" : "border-slate-300 bg-white"
+                }`}
+              />
+            ))}
+          </div>
+          <div className="grid grid-cols-3 gap-2.5">
+            {["1","2","3","4","5","6","7","8","9","clr","0","del"].map((k, idx) =>
+              k === "clr" ? (
+                <button key={idx} type="button" onClick={() => setPin("")} className="h-14 rounded-xl border border-[#E2E8F0] bg-[#F6F8FB] text-xs font-semibold text-[#475569]">Clear</button>
+              ) : k === "del" ? (
+                <button key={idx} type="button" onClick={() => setPin((p) => p.slice(0, -1))} className="h-14 rounded-xl border border-[#E2E8F0] bg-[#F6F8FB] text-sm font-semibold">⌫</button>
+              ) : (
+                <button key={idx} type="button" onClick={() => handlePinDigit(k)} className="h-14 rounded-xl border border-[#E2E8F0] bg-white text-lg font-semibold hover:border-[#0B63F6]">{k}</button>
+              )
+            )}
+          </div>
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() => unlockWithPin("1234")}
+            className="h-11 w-full rounded-xl bg-[#0F172A] text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+          >
+            {loading ? "Unlocking..." : "Quick Unlock with Demo PIN (1234)"}
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <SuperAdminView
+      getAuthToken={getDemoToken}
+      badgeLabel="Super Admin Demo (PIN: 1234)"
+      authControl={
+        <button
+          type="button"
+          onClick={() => {
+            sessionStorage.removeItem("lf_demo_admin_token");
+            setDemoToken(null);
+            setPin("");
+          }}
+          className="rounded-lg border border-[#E2E8F0] bg-[#F6F8FB] px-3 py-1.5 text-xs font-semibold text-[#0F172A]"
+        >
+          Lock Demo
+        </button>
+      }
+    />
+  );
+}
+
+function SuperAdminView({
+  getAuthToken,
+  badgeLabel,
+  authControl,
+}: {
+  getAuthToken: () => Promise<string | null>;
+  badgeLabel: string;
+  authControl: ReactNode;
+}) {
   const [overview, setOverview] = useState<any>(null);
   const [stores, setStores] = useState<any[]>([]);
   const [openForm, setOpenForm] = useState(false);
@@ -43,7 +176,7 @@ function SuperAdminWithClerk() {
 
   useEffect(() => {
     (async () => {
-      const token = await getToken();
+      const token = await getAuthToken();
       if (!token) return;
       try {
         const [ov, list] = await Promise.all([getAdminOverview(token), listAdminStores(token)]);
@@ -53,11 +186,11 @@ function SuperAdminWithClerk() {
         setToast(e.message || "Admin access requires super-admin Clerk email.");
       }
     })();
-  }, [getToken]);
+  }, [getAuthToken]);
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
-    const token = await getToken();
+    const token = await getAuthToken();
     if (!token) return;
     try {
       const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "") || "new-shop";
@@ -89,7 +222,7 @@ function SuperAdminWithClerk() {
   };
 
   const toggleMode = async (s: any) => {
-    const token = await getToken();
+    const token = await getAuthToken();
     if (!token) return;
     const next = s.capture_mode === "qr_scan" ? "cashier_manual" : "qr_scan";
     await updateAdminStore(token, s.id, { capture_mode: next });
@@ -98,7 +231,7 @@ function SuperAdminWithClerk() {
   };
 
   const toggleActive = async (s: any) => {
-    const token = await getToken();
+    const token = await getAuthToken();
     if (!token) return;
     const next = !s.is_active;
     await updateAdminStore(token, s.id, { is_active: next });
@@ -107,7 +240,7 @@ function SuperAdminWithClerk() {
   };
 
   const toggleDemo = async (s: any) => {
-    const token = await getToken();
+    const token = await getAuthToken();
     if (!token) return;
     const next = !s.is_demo_mode;
     await updateAdminStore(token, s.id, { is_demo_mode: next });
@@ -116,7 +249,7 @@ function SuperAdminWithClerk() {
   };
 
   const updateSubDate = async (s: any, nextDate: string) => {
-    const token = await getToken();
+    const token = await getAuthToken();
     if (!token) return;
     await updateAdminStore(token, s.id, { subscription_end_date: nextDate });
     setStores(stores.map((x) => (x.id === s.id ? { ...x, subscription_end_date: nextDate } : x)));
@@ -133,8 +266,8 @@ function SuperAdminWithClerk() {
             <Image src="/assets/loyalfrost-logo-full.png" alt="LoyalFrost" width={140} height={32} className="h-7 w-auto" />
           </Link>
           <div className="flex items-center gap-3">
-            <span className="rounded-full bg-[#0F172A] px-3 py-1 text-[11px] font-semibold text-white">Super Admin</span>
-            <UserButton />
+            <span className="rounded-full bg-[#0F172A] px-3 py-1 text-[11px] font-semibold text-white">{badgeLabel}</span>
+            {authControl}
           </div>
         </div>
       </header>
@@ -207,8 +340,8 @@ function SuperAdminWithClerk() {
               <input value={ownerPhone} onChange={(e) => setOwnerPhone(e.target.value)} placeholder="Owner WhatsApp (+91...)" className="h-11 rounded-xl border border-[#E2E8F0] px-3.5 text-sm" />
               <input value={waSender} onChange={(e) => setWaSender(e.target.value)} placeholder="Shop WA Sender (+91...)" className="h-11 rounded-xl border border-[#E2E8F0] px-3.5 text-sm" />
               <select value={captureMode} onChange={(e) => setCaptureMode(e.target.value as any)} className="h-11 rounded-xl border border-[#E2E8F0] px-3 text-sm">
-                <option value="qr_scan">QR Scan ONLY</option>
-                <option value="cashier_manual">Cashier Manual ONLY</option>
+                <option value="qr_scan">System 1: Scanner (QR + Rewards &amp; Gift Cards)</option>
+                <option value="cashier_manual">System 2: Cashier Manual (No Gift Card)</option>
               </select>
               <input type="date" value={subEnd} onChange={(e) => setSubEnd(e.target.value)} className="h-11 rounded-xl border border-[#E2E8F0] px-3 text-sm" />
             </div>
@@ -257,7 +390,7 @@ function SuperAdminWithClerk() {
                     {s.is_demo_mode ? "Demo" : "Live WA"}
                   </button>
                   <button type="button" onClick={() => toggleMode(s)} className="rounded-lg border border-[#BFDBFE] bg-[#EFF6FF] px-3 py-1.5 font-semibold text-[#0B63F6]">
-                    {s.capture_mode === "cashier_manual" ? "Mode: Cashier" : "Mode: QR"}
+                    {s.capture_mode === "cashier_manual" ? "System: Cashier Manual (No Gift Card)" : "System: Scanner (QR + Gift Cards)"}
                   </button>
                   <button type="button" onClick={() => setQrModalStore(s)} className="rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 font-semibold">
                     Share QR

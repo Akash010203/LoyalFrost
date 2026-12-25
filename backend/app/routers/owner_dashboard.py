@@ -15,7 +15,9 @@ from fastapi.responses import StreamingResponse
 from openpyxl import Workbook
 from pydantic import BaseModel, Field
 
-from app.core.security import get_owner_store, hash_pin
+from app.core.config import get_settings
+from app.core.demo_state import DEMO_CUSTOMERS, DEMO_STAFF, is_placeholder_supabase
+from app.core.security import create_demo_owner_token, get_owner_store, hash_pin
 from app.core.supabase_client import get_supabase_client
 from app.schemas.coupon import (
     CashierInviteResponse,
@@ -31,14 +33,51 @@ from app.schemas.store import (
     StoreSettingsResponse,
     StoreSettingsUpdate,
 )
-from app.services.ai_campaign_service import enhance_owner_message
+from app.services.ai_campaign_service import (
+    enhance_owner_message,
+    generate_comfortable_birthday_hook,
+    generate_personalized_checkin_hook,
+)
+from app.services.coupon_service import generate_coupon_code
 from app.services.discount_engine import SimulationStats, simulate_rolls
+from app.services.master_templates import render_master_template
 from app.services.phone_utils import mask_phone, normalize_indian_phone
+from app.services.retention_scheduler import roll_auto_retention_discount
 
 router = APIRouter(tags=["Owner Dashboard"])
 IST = ZoneInfo("Asia/Kolkata")
 MEDIA_DIR = Path(tempfile.gettempdir()) / "loyalfrost_media"
 ALLOWED_IMAGE_EXTS = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}
+
+
+class OwnerDemoAuthRequest(BaseModel):
+    pin: str = Field(pattern=r"^\d{4}$")
+
+
+@router.post("/demo-auth")
+def owner_demo_pin_auth(payload: OwnerDemoAuthRequest) -> Dict[str, Any]:
+    """
+    4-digit Demo Owner PIN login (PIN: 1234) used while Clerk API keys are not yet configured.
+    Automatically disabled once Clerk JWKS / Secret Key are configured in production.
+    """
+    settings = get_settings()
+    if settings.effective_clerk_jwks_url and settings.clerk_secret_key:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Clerk authentication is active. Please sign in via Clerk.",
+        )
+    if payload.pin != "1234":
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Incorrect demo owner PIN. Demo 4-digit PIN is 1234.",
+        )
+    token = create_demo_owner_token("brewhouse-cafe")
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "store_name": "Brewhouse Artisan Cafe (Demo)",
+        "demo_pin": "1234",
+    }
 
 
 def _serialize_store_settings(store: Dict[str, Any]) -> StoreSettingsResponse:
@@ -88,6 +127,13 @@ def _serialize_store_settings(store: Dict[str, Any]) -> StoreSettingsResponse:
         is_demo_mode=bool(store.get("is_demo_mode", True)),
         is_active=bool(store.get("is_active", True)),
         auto_retention_enabled=bool(store.get("auto_retention_enabled", True)),
+        auto_birthday_enabled=bool(store.get("auto_birthday_enabled", True)),
+        auto_inactivity_enabled=bool(store.get("auto_inactivity_enabled", True)),
+        auto_expiry_nudge_enabled=bool(store.get("auto_expiry_nudge_enabled", True)),
+        auto_include_discount=bool(store.get("auto_include_discount", True)),
+        auto_link_custom_odds=bool(store.get("auto_link_custom_odds", True)),
+        auto_birthday_image_url=store.get("auto_birthday_image_url"),
+        auto_reminder_image_url=store.get("auto_reminder_image_url"),
         inactivity_trigger_days=int(store.get("inactivity_trigger_days") or store.get("reminder_interval_days") or 30),
         max_auto_messages_per_month=int(store.get("max_auto_messages_per_month", 1)),
         min_days_between_any_promo=int(store.get("min_days_between_any_promo", 14)),
@@ -103,6 +149,46 @@ def _serialize_store_settings(store: Dict[str, Any]) -> StoreSettingsResponse:
 @router.get("/analytics")
 def get_dashboard_analytics(store: Dict[str, Any] = Depends(get_owner_store)) -> Dict[str, Any]:
     """KPIs, repeat revenue INR, Meta spend vs cap, upcoming 7d birthdays, 30d capture series, Safe vs Jackpot split."""
+    if is_placeholder_supabase():
+        now_utc = datetime.now(timezone.utc)
+        demo_custs = [c for c in DEMO_CUSTOMERS if c["store_id"] == store["id"]]
+        return {
+            "store": _serialize_store_settings(store).model_dump(),
+            "kpis": {
+                "total_customers": len(demo_custs),
+                "opted_in_customers": len(demo_custs),
+                "repeat_customers": sum(1 for c in demo_custs if int(c.get("visit_count") or 1) >= 2),
+                "coupons_issued": 5,
+                "coupons_redeemed": 3,
+                "redemption_rate_pct": 60.0,
+                "repeat_revenue_inr": 1850.0,
+                "monthly_messages_sent": 4,
+                "monthly_message_cap": int(store.get("monthly_message_cap", 1000)),
+                "meta_spend_inr": 0.0,
+            },
+            "discount_distribution": {
+                "safe_count": 4,
+                "jackpot_count": 1,
+                "safe_pct": 95.0,
+                "jackpot_pct": 5.0,
+            },
+            "upcoming_birthdays": [
+                {
+                    "id": c["id"],
+                    "name": c["name"],
+                    "masked_phone": mask_phone(c["phone"]),
+                    "birth_month": c.get("birth_month"),
+                    "birth_day": c.get("birth_day"),
+                }
+                for c in demo_custs[:5]
+                if c.get("birth_month") and c.get("birth_day")
+            ],
+            "capture_series_30d": [
+                {"date": (now_utc - timedelta(days=i)).strftime("%Y-%m-%d"), "captures": 1 if i in (0, 2, 10) else 0}
+                for i in range(29, -1, -1)
+            ],
+        }
+
     sb = get_supabase_client()
     store_id = store["id"]
     now_utc = datetime.now(timezone.utc)
@@ -218,7 +304,6 @@ def update_store_settings(
     payload: StoreSettingsUpdate,
     store: Dict[str, Any] = Depends(get_owner_store),
 ) -> StoreSettingsResponse:
-    sb = get_supabase_client()
     data = payload.model_dump(exclude_unset=True)
     if "cashier_pin" in data:
         pin = data.pop("cashier_pin")
@@ -232,7 +317,11 @@ def update_store_settings(
         data["inactivity_trigger_days"] = data["reminder_interval_days"]
     if not data:
         return _serialize_store_settings(store)
+    if is_placeholder_supabase():
+        store.update(data)
+        return _serialize_store_settings(store)
 
+    sb = get_supabase_client()
     resp = sb.table("stores").update(data).eq("id", store["id"]).execute()
     return _serialize_store_settings(resp.data[0])
 
@@ -242,14 +331,17 @@ def update_automation_rules(
     payload: AutomationRulesUpdate,
     store: Dict[str, Any] = Depends(get_owner_store),
 ) -> StoreSettingsResponse:
-    """Update Smart Automatic AI Retention cadence, monthly cap, quiet hours, and voice."""
-    sb = get_supabase_client()
+    """Update Smart Automatic AI Retention cadence, monthly cap, custom odds link, and attached images."""
     data = payload.model_dump(exclude_unset=True)
-    if "inactivity_trigger_days" in data:
+    if "inactivity_trigger_days" in data and data["inactivity_trigger_days"] is not None:
         data["reminder_interval_days"] = data["inactivity_trigger_days"]
     if not data:
         return _serialize_store_settings(store)
+    if is_placeholder_supabase():
+        store.update(data)
+        return _serialize_store_settings(store)
 
+    sb = get_supabase_client()
     resp = sb.table("stores").update(data).eq("id", store["id"]).execute()
     return _serialize_store_settings(resp.data[0])
 
@@ -285,6 +377,25 @@ def list_customers(
     page_size: int = Query(default=25, ge=1, le=100),
     store: Dict[str, Any] = Depends(get_owner_store),
 ) -> CustomerListResponse:
+    if is_placeholder_supabase():
+        items = [
+            CustomerCRMItem(
+                id=c["id"],
+                name=c["name"],
+                phone=c["phone"],
+                masked_phone=mask_phone(c["phone"]),
+                birth_month=c.get("birth_month"),
+                birth_day=c.get("birth_day"),
+                visit_count=int(c.get("visit_count") or 1),
+                last_visit_at=c["last_visit_at"],
+                last_promo_sent_at=c.get("last_promo_sent_at"),
+                opted_in=bool(c.get("opted_in", True)),
+                created_at=c["created_at"],
+            )
+            for c in [c for c in DEMO_CUSTOMERS if c["store_id"] == store["id"]]
+        ]
+        return CustomerListResponse(items=items, total=len(items), page=page, page_size=page_size)
+
     sb = get_supabase_client()
     q = sb.table("customers").select("*", count="exact").eq("store_id", store["id"])
 
@@ -379,16 +490,19 @@ def export_customers_csv(store: Dict[str, Any] = Depends(get_owner_store)) -> St
 @router.get("/customers/export.xlsx")
 def export_customers_excel(store: Dict[str, Any] = Depends(get_owner_store)):
     """Download customer visits, loyalty tier & opt-in status as a formatted Excel (.xlsx) sheet."""
-    sb = get_supabase_client()
-    rows = (
-        sb.table("customers")
-        .select("name, phone, birth_month, birth_day, visit_count, last_visit_at, opted_in, created_at")
-        .eq("store_id", store["id"])
-        .order("visit_count", desc=True)
-        .execute()
-        .data
-        or []
-    )
+    if is_placeholder_supabase():
+        rows = [c for c in DEMO_CUSTOMERS if c["store_id"] == store["id"]]
+    else:
+        sb = get_supabase_client()
+        rows = (
+            sb.table("customers")
+            .select("name, phone, birth_month, birth_day, visit_count, last_visit_at, opted_in, created_at")
+            .eq("store_id", store["id"])
+            .order("visit_count", desc=True)
+            .execute()
+            .data
+            or []
+        )
 
     wb = Workbook()
     ws = wb.active
@@ -473,6 +587,8 @@ def update_cashier_pin(
     store: Dict[str, Any] = Depends(get_owner_store),
 ) -> Dict[str, Any]:
     """Allow store owner to rotate the 4-6 digit Cashier Counter PIN (bcrypt hashed)."""
+    if is_placeholder_supabase():
+        return {"success": True, "message": "Cashier PIN updated in local preview mode."}
     sb = get_supabase_client()
     sb.table("stores").update({"cashier_pin_hash": hash_pin(payload.new_pin)}).eq(
         "id", store["id"]
@@ -484,6 +600,8 @@ def update_cashier_pin(
 def list_authorized_cashiers(
     store: Dict[str, Any] = Depends(get_owner_store),
 ):
+    if is_placeholder_supabase():
+        return DEMO_STAFF
     sb = get_supabase_client()
     resp = (
         sb.table("store_cashiers")
@@ -501,6 +619,18 @@ def add_authorized_cashier(
     store: Dict[str, Any] = Depends(get_owner_store),
 ):
     phone_e164 = normalize_indian_phone(payload.phone)
+    if is_placeholder_supabase():
+        row = {
+            "id": f"demo-staff-{secrets.token_hex(4)}",
+            "store_id": store["id"],
+            "name": payload.name.strip(),
+            "phone_e164": phone_e164,
+            "role": payload.role.strip() or "Cashier",
+            "is_active": True,
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        }
+        DEMO_STAFF.insert(0, row)
+        return row
     sb = get_supabase_client()
     resp = (
         sb.table("store_cashiers")
@@ -528,6 +658,12 @@ def update_authorized_cashier(
     data = payload.model_dump(exclude_unset=True)
     if not data:
         raise HTTPException(status_code=400, detail="No fields provided.")
+    if is_placeholder_supabase():
+        for s in DEMO_STAFF:
+            if s["id"] == staff_id:
+                s.update(data)
+                return s
+        raise HTTPException(status_code=404, detail="Cashier staff member not found.")
     sb = get_supabase_client()
     resp = (
         sb.table("store_cashiers")
@@ -546,6 +682,9 @@ def delete_authorized_cashier(
     staff_id: str,
     store: Dict[str, Any] = Depends(get_owner_store),
 ) -> Dict[str, Any]:
+    if is_placeholder_supabase():
+        DEMO_STAFF[:] = [s for s in DEMO_STAFF if s["id"] != staff_id]
+        return {"success": True}
     sb = get_supabase_client()
     sb.table("store_cashiers").delete().eq("id", staff_id).eq("store_id", store["id"]).execute()
     return {"success": True}
@@ -557,18 +696,23 @@ def get_cashier_invite(
     frontend_url: str = Query(default="https://app.loyalfrost.in"),
     store: Dict[str, Any] = Depends(get_owner_store),
 ):
-    sb = get_supabase_client()
-    resp = (
-        sb.table("store_cashiers")
-        .select("*")
-        .eq("id", staff_id)
-        .eq("store_id", store["id"])
-        .limit(1)
-        .execute()
-    )
-    if not resp.data:
-        raise HTTPException(status_code=404, detail="Cashier staff member not found.")
-    staff = resp.data[0]
+    if is_placeholder_supabase():
+        staff = next((s for s in DEMO_STAFF if s["id"] == staff_id), None)
+        if not staff:
+            raise HTTPException(status_code=404, detail="Cashier staff member not found.")
+    else:
+        sb = get_supabase_client()
+        resp = (
+            sb.table("store_cashiers")
+            .select("*")
+            .eq("id", staff_id)
+            .eq("store_id", store["id"])
+            .limit(1)
+            .execute()
+        )
+        if not resp.data:
+            raise HTTPException(status_code=404, detail="Cashier staff member not found.")
+        staff = resp.data[0]
     if not staff.get("is_active", True):
         raise HTTPException(status_code=403, detail="Cashier staff member is currently paused.")
     cashier_url = f"{frontend_url.rstrip('/')}/redeem/{store['slug']}"
@@ -639,6 +783,84 @@ async def ai_enhance_manual_message(
         business_type=store.get("custom_business_type") or store.get("business_type") or "local shop",
         brand_voice=store.get("ai_brand_voice") or "warm, friendly, concise, local Indian hospitality",
     )
+
+
+class AutoRetentionPreviewRequest(BaseModel):
+    auto_include_discount: Optional[bool] = None
+    auto_link_custom_odds: Optional[bool] = None
+    auto_birthday_image_url: Optional[str] = None
+    auto_reminder_image_url: Optional[str] = None
+    inactivity_trigger_days: Optional[int] = Field(default=None, ge=1, le=365)
+    min_discount: Optional[int] = Field(default=None, ge=1, le=95)
+    max_discount: Optional[int] = Field(default=None, ge=1, le=95)
+    ai_brand_voice: Optional[str] = None
+
+
+@router.post("/auto-retention/preview")
+async def preview_auto_retention_messages(
+    payload: AutoRetentionPreviewRequest,
+    store: Dict[str, Any] = Depends(get_owner_store),
+) -> Dict[str, Any]:
+    """Generate live comfortable AI previews for autonomous Birthday & Normal Reminder messages."""
+    merged = {**store}
+    for k, v in payload.model_dump(exclude_unset=True).items():
+        if v is not None:
+            merged[k] = v
+
+    sample_cust = {"name": "Aarav", "visit_count": 2, "last_auto_template_variant": 0}
+    days_absent = int(merged.get("inactivity_trigger_days") or 30)
+    include_disc = bool(merged.get("auto_include_discount", True))
+
+    bday_hook = await generate_comfortable_birthday_hook(merged, sample_cust)
+    rem_hook, _ = await generate_personalized_checkin_hook(merged, sample_cust, days_absent)
+
+    if include_disc:
+        bday_roll = roll_auto_retention_discount(merged, sample_cust, jackpots_today=0)
+        rem_roll = roll_auto_retention_discount(merged, sample_cust, jackpots_today=0)
+        bday_code = generate_coupon_code("birthday", discount_pct=bday_roll.discount_percent)
+        rem_code = generate_coupon_code("inactive_reminder", discount_pct=rem_roll.discount_percent)
+        valid_str = (datetime.now(IST) + timedelta(days=int(merged.get("coupon_validity_days", 14)))).strftime("%d %b %Y")
+        bday_text = f"{bday_hook}\n\n" + render_master_template(
+            "birthday_treat",
+            [sample_cust["name"], merged["name"], f"{bday_roll.discount_percent}% OFF", bday_code, valid_str],
+        )
+        rem_text = render_master_template(
+            "auto_monthly_ai_checkin",
+            [sample_cust["name"], f"{rem_hook} (Enjoy {rem_roll.discount_percent}% OFF)", rem_code, merged["name"], valid_str],
+        )
+    else:
+        bday_roll = None
+        rem_roll = None
+        bday_code = None
+        rem_code = None
+        bday_text = render_master_template(
+            "owner_new_arrival_update",
+            [sample_cust["name"], merged["name"], "🎂 Happy Birthday!", bday_hook],
+        )
+        rem_text = render_master_template(
+            "owner_new_arrival_update",
+            [sample_cust["name"], merged["name"], f"Hello from {merged['name']}", rem_hook],
+        )
+
+    return {
+        "linked_discount_mode": merged.get("discount_mode") if merged.get("auto_link_custom_odds", True) else "weighted_default",
+        "auto_link_custom_odds": bool(merged.get("auto_link_custom_odds", True)),
+        "discount_range": f"{int(merged.get('min_discount') or 1)}%–{int(merged.get('max_discount') or 20)}% OFF",
+        "birthday_preview": {
+            "text": bday_text,
+            "image_url": merged.get("auto_birthday_image_url") or None,
+            "discount_percent": bday_roll.discount_percent if bday_roll else None,
+            "is_jackpot": bday_roll.is_jackpot if bday_roll else False,
+            "coupon_code": bday_code,
+        },
+        "reminder_preview": {
+            "text": rem_text,
+            "image_url": merged.get("auto_reminder_image_url") or None,
+            "discount_percent": rem_roll.discount_percent if rem_roll else None,
+            "is_jackpot": rem_roll.is_jackpot if rem_roll else False,
+            "coupon_code": rem_code,
+        },
+    }
 
 
 @router.post("/media/upload")

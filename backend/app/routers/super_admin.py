@@ -3,8 +3,16 @@ from datetime import datetime, timezone
 from typing import Any, Dict
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from pydantic import BaseModel, Field
 
-from app.core.security import hash_pin, require_super_admin
+from app.core.config import get_settings
+from app.core.demo_state import (
+    DEMO_CUSTOMERS,
+    DEMO_STORES,
+    find_demo_store_by_id,
+    is_placeholder_supabase,
+)
+from app.core.security import create_demo_admin_token, hash_pin, require_super_admin
 from app.core.supabase_client import get_supabase_client
 from app.schemas.admin import (
     AdminCreateStoreRequest,
@@ -19,6 +27,31 @@ from app.services.phone_utils import normalize_indian_phone
 router = APIRouter(prefix="/api/v1/admin", tags=["Agency Super-Admin"])
 
 DEFAULT_AGENCY_RETAINER_INR = 2999
+
+
+class AdminDemoAuthRequest(BaseModel):
+    pin: str = Field(pattern=r"^\d{4}$")
+
+
+@router.post("/demo-auth")
+def admin_demo_pin_auth(payload: AdminDemoAuthRequest) -> Dict[str, Any]:
+    """4-digit Demo Super-Admin PIN login (PIN: 1234) while Clerk keys are pending."""
+    settings = get_settings()
+    if settings.effective_clerk_jwks_url and settings.clerk_secret_key:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Clerk authentication is active. Please sign in via Clerk.",
+        )
+    if payload.pin != "1234":
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Incorrect demo admin PIN. Demo 4-digit PIN is 1234.",
+        )
+    return {
+        "access_token": create_demo_admin_token(),
+        "token_type": "bearer",
+        "demo_pin": "1234",
+    }
 
 
 def _serialize_admin_summary(
@@ -57,6 +90,20 @@ def _serialize_admin_summary(
 
 @router.get("/overview", response_model=AdminOverviewResponse)
 def admin_overview(_: Dict[str, Any] = Depends(require_super_admin)) -> AdminOverviewResponse:
+    if is_placeholder_supabase():
+        active = sum(1 for s in DEMO_STORES if s.get("is_active"))
+        demo = sum(1 for s in DEMO_STORES if s.get("is_demo_mode"))
+        custs = len(DEMO_CUSTOMERS)
+        msgs = sum(int(s.get("messages_this_month") or 0) for s in DEMO_STORES)
+        return AdminOverviewResponse(
+            total_stores=len(DEMO_STORES),
+            active_stores=active,
+            demo_stores=demo,
+            total_customers=custs,
+            monthly_messages_sent=msgs,
+            estimated_agency_mrr_inr=active * DEFAULT_AGENCY_RETAINER_INR,
+        )
+
     sb = get_supabase_client()
     month_start = datetime.now(timezone.utc).replace(
         day=1, hour=0, minute=0, second=0, microsecond=0
@@ -93,6 +140,17 @@ def admin_overview(_: Dict[str, Any] = Depends(require_super_admin)) -> AdminOve
 
 @router.get("/stores", response_model=AdminStoreListResponse)
 def admin_list_stores(_: Dict[str, Any] = Depends(require_super_admin)) -> AdminStoreListResponse:
+    if is_placeholder_supabase():
+        items = [
+            _serialize_admin_summary(
+                s,
+                customer_count=sum(1 for c in DEMO_CUSTOMERS if c["store_id"] == s["id"]),
+                messages_this_month=int(s.get("messages_this_month") or 0),
+            )
+            for s in DEMO_STORES
+        ]
+        return AdminStoreListResponse(items=items, total=len(items))
+
     sb = get_supabase_client()
     month_start = datetime.now(timezone.utc).replace(
         day=1, hour=0, minute=0, second=0, microsecond=0
@@ -125,9 +183,64 @@ def admin_create_store(
     _: Dict[str, Any] = Depends(require_super_admin),
 ) -> AdminStoreSummary:
     """60-second new shop onboarding with unique QR, Clerk owner email binding, WA sender & capture mode."""
-    sb = get_supabase_client()
     preset = get_industry_preset(payload.business_type)
+    owner_email_clean = payload.owner_email.strip().lower() if payload.owner_email else None
+    owner_phone = normalize_indian_phone(payload.owner_phone_e164) if payload.owner_phone_e164 else None
+    wa_sender = normalize_indian_phone(payload.whatsapp_sender_phone) if payload.whatsapp_sender_phone else None
+    days = payload.reminder_days or preset["reminder_interval_days"]
 
+    if is_placeholder_supabase():
+        if any(s["slug"] == payload.slug for s in DEMO_STORES):
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"Slug '{payload.slug}' is already taken.")
+        if owner_email_clean and any((s.get("owner_email") or "").lower() == owner_email_clean for s in DEMO_STORES):
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"Owner email '{owner_email_clean}' is already bound.")
+        new_store = {
+            "id": f"demo-store-{secrets.token_hex(4)}",
+            "slug": payload.slug,
+            "name": payload.name.strip(),
+            "business_type": payload.business_type,
+            "custom_business_type": payload.custom_business_type,
+            "logo_url": None,
+            "brand_color": "#0B63F6",
+            "city": payload.city,
+            "address": payload.address,
+            "lat": payload.lat,
+            "lng": payload.lng,
+            "google_review_url": payload.google_review_url,
+            "offer_headline": preset["offer_headline"],
+            "offer_subtext": preset["offer_subtext"],
+            "min_discount": preset["min_discount"],
+            "max_discount": preset["max_discount"],
+            "safe_cap": preset["safe_cap"],
+            "safe_weight": 0.95,
+            "discount_mode": "weighted_default",
+            "custom_reward_slots": [],
+            "daily_jackpot_limit": payload.daily_jackpot_limit,
+            "coupon_expiry_minutes": 10,
+            "coupon_validity_days": 14,
+            "reminder_interval_days": days,
+            "inactivity_trigger_days": days,
+            "birthday_advance_days": 2,
+            "avg_bill_value_inr": preset["avg_bill_value_inr"],
+            "monthly_message_cap": payload.monthly_message_cap,
+            "owner_email": owner_email_clean,
+            "owner_phone_e164": owner_phone,
+            "unique_qr_token": secrets.token_hex(12),
+            "whatsapp_sender_phone": wa_sender,
+            "whatsapp_phone_number_id": payload.whatsapp_phone_number_id,
+            "capture_mode": payload.capture_mode,
+            "subscription_end_date": payload.subscription_end_date,
+            "is_active": True,
+            "is_demo_mode": payload.is_demo_mode,
+            "is_trial_demo": False,
+            "trial_expires_at": None,
+            "messages_this_month": 0,
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        }
+        DEMO_STORES.insert(0, new_store)
+        return _serialize_admin_summary(new_store)
+
+    sb = get_supabase_client()
     existing = sb.table("stores").select("id").eq("slug", payload.slug).limit(1).execute()
     if existing.data:
         raise HTTPException(
@@ -135,7 +248,6 @@ def admin_create_store(
             detail=f"Slug '{payload.slug}' is already taken.",
         )
 
-    owner_email_clean = payload.owner_email.strip().lower() if payload.owner_email else None
     if owner_email_clean:
         dup_email = sb.table("stores").select("id").eq("owner_email", owner_email_clean).limit(1).execute()
         if dup_email.data:
@@ -143,10 +255,6 @@ def admin_create_store(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=f"Owner email '{owner_email_clean}' is already bound to another shop (1 email = 1 shop).",
             )
-
-    owner_phone = normalize_indian_phone(payload.owner_phone_e164) if payload.owner_phone_e164 else None
-    wa_sender = normalize_indian_phone(payload.whatsapp_sender_phone) if payload.whatsapp_sender_phone else None
-    days = payload.reminder_days or preset["reminder_interval_days"]
 
     row = {
         "slug": payload.slug,
@@ -197,7 +305,6 @@ def admin_update_store(
     _: Dict[str, Any] = Depends(require_super_admin),
 ) -> AdminStoreSummary:
     """Instant Active/Paused kill-switch, Demo/Live toggle, Capture Mode switch, or sub date update."""
-    sb = get_supabase_client()
     data = payload.model_dump(exclude_unset=True)
     if "reminder_days" in data:
         days = data.pop("reminder_days")
@@ -216,6 +323,18 @@ def admin_update_store(
     if not data:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No fields provided.")
 
+    if is_placeholder_supabase():
+        s = find_demo_store_by_id(store_id)
+        if not s:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Store not found.")
+        s.update(data)
+        return _serialize_admin_summary(
+            s,
+            customer_count=sum(1 for c in DEMO_CUSTOMERS if c["store_id"] == s["id"]),
+            messages_this_month=int(s.get("messages_this_month") or 0),
+        )
+
+    sb = get_supabase_client()
     resp = sb.table("stores").update(data).eq("id", store_id).execute()
     if not resp.data:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Store not found.")

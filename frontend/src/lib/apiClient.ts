@@ -205,27 +205,39 @@ export function getCashierToday(slug: string, cashierToken: string) {
   });
 }
 
+export function getCashierManualCustomers(slug: string, cashierToken: string) {
+  return apiFetch<{
+    items: Array<{
+      id: string;
+      name: string;
+      masked_phone: string;
+      birth_month?: number | null;
+      birth_day?: number | null;
+      visit_count: number;
+      last_visit_at: string;
+    }>;
+    total: number;
+  }>(`/api/v1/cashier/${encodeURIComponent(slug)}/manual-customers`, {
+    token: cashierToken,
+  });
+}
+
 export function cashierManualCapture(
   slug: string,
   cashierToken: string,
-  payload: { name: string; phone: string; birth_month?: number | null; birth_day?: number | null }
+  payload: { name: string; phone: string; birth_month: number; birth_day: number }
 ) {
   return apiFetch<{
     customer_id: string;
     customer_name: string;
     phone: string;
     masked_phone: string;
-    coupon_id: string;
-    coupon_code: string;
+    birth_month?: number | null;
+    birth_day?: number | null;
     visit_count: number;
-    discount_percent: number;
-    is_jackpot: boolean;
-    is_better_luck: boolean;
-    label: string;
-    expires_at: string;
-    expiry_minutes: number;
-    whatsapp_status: string;
-    whatsapp_preview: string;
+    reward_issued: boolean;
+    message: string;
+    created_at: string;
   }>(`/api/v1/cashier/${encodeURIComponent(slug)}/manual-capture`, {
     method: "POST",
     token: cashierToken,
@@ -234,8 +246,20 @@ export function cashierManualCapture(
 }
 
 // =========================================================================
-// STORE OWNER PORTAL (/api/v1/owner) — Clerk Auth
+// STORE OWNER PORTAL (/api/v1/owner) — Clerk Auth or 4-Digit Demo PIN
 // =========================================================================
+export function ownerDemoAuth(pin: string) {
+  return apiFetch<{
+    access_token: string;
+    token_type: string;
+    store_name: string;
+    demo_pin: string;
+  }>("/api/v1/owner/demo-auth", {
+    method: "POST",
+    body: JSON.stringify({ pin }),
+  });
+}
+
 export interface CustomRewardSlot {
   label: string;
   discount_percent: number;
@@ -261,7 +285,21 @@ export interface OwnerAnalyticsResponse {
     safe_weight: number;
     daily_jackpot_limit: number;
     coupon_expiry_minutes: number;
+    auto_retention_enabled: boolean;
+    auto_birthday_enabled: boolean;
+    auto_inactivity_enabled: boolean;
+    auto_expiry_nudge_enabled: boolean;
+    auto_include_discount: boolean;
+    auto_link_custom_odds: boolean;
+    auto_birthday_image_url?: string | null;
+    auto_reminder_image_url?: string | null;
+    birthday_advance_days: number;
     inactivity_trigger_days: number;
+    max_auto_messages_per_month: number;
+    min_days_between_any_promo: number;
+    quiet_hours_start: number;
+    quiet_hours_end: number;
+    ai_brand_voice: string;
     is_demo_mode: boolean;
     is_trial_demo: boolean;
     trial_expires_at?: string | null;
@@ -355,6 +393,40 @@ export function uploadOwnerPromoImage(token: string, file: File) {
 export function updateOwnerSettings(token: string, payload: Record<string, any>) {
   return apiFetch("/api/v1/owner/settings", {
     method: "PATCH",
+    token,
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateOwnerAutomationRules(token: string, payload: Record<string, any>) {
+  return apiFetch("/api/v1/owner/automation-rules", {
+    method: "PATCH",
+    token,
+    body: JSON.stringify(payload),
+  });
+}
+
+export function previewAutoRetention(token: string, payload: Record<string, any>) {
+  return apiFetch<{
+    linked_discount_mode: string;
+    auto_link_custom_odds: boolean;
+    discount_range: string;
+    birthday_preview: {
+      text: string;
+      image_url?: string | null;
+      discount_percent?: number | null;
+      is_jackpot: boolean;
+      coupon_code?: string | null;
+    };
+    reminder_preview: {
+      text: string;
+      image_url?: string | null;
+      discount_percent?: number | null;
+      is_jackpot: boolean;
+      coupon_code?: string | null;
+    };
+  }>("/api/v1/owner/auto-retention/preview", {
+    method: "POST",
     token,
     body: JSON.stringify(payload),
   });
@@ -501,8 +573,19 @@ export function getManualHistory(token: string) {
 }
 
 // =========================================================================
-// SUPER ADMIN COCKPIT (/api/v1/admin) — Clerk Super-Admin Guard
+// SUPER ADMIN COCKPIT (/api/v1/admin) — Clerk Super-Admin Guard or Demo PIN
 // =========================================================================
+export function adminDemoAuth(pin: string) {
+  return apiFetch<{
+    access_token: string;
+    token_type: string;
+    demo_pin: string;
+  }>("/api/v1/admin/demo-auth", {
+    method: "POST",
+    body: JSON.stringify({ pin }),
+  });
+}
+
 export function getAdminOverview(token: string) {
   return apiFetch<{
     total_stores: number;

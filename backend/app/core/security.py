@@ -10,6 +10,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jose import JWTError, jwt as jose_jwt
 
 from app.core.config import get_settings
+from app.core.demo_state import find_demo_store_by_slug, is_placeholder_supabase
 from app.core.supabase_client import get_supabase_client
 
 bearer_scheme = HTTPBearer(auto_error=False)
@@ -49,6 +50,35 @@ def create_cashier_token(store_id: str, slug: str) -> str:
         "store_id": store_id,
         "slug": slug,
         "role": "cashier",
+        "iat": int(now.timestamp()),
+        "exp": int((now + timedelta(hours=8)).timestamp()),
+    }
+    return jose_jwt.encode(payload, settings.cashier_jwt_secret, algorithm="HS256")
+
+
+def create_demo_owner_token(store_slug: str = "brewhouse-cafe") -> str:
+    """Create an 8-hour signed demo-owner JWT when Clerk keys are not configured yet."""
+    settings = get_settings()
+    now = datetime.now(timezone.utc)
+    payload = {
+        "sub": "demo-owner",
+        "store_slug": store_slug,
+        "email": "demo@loyalfrost.in",
+        "role": "demo_owner",
+        "iat": int(now.timestamp()),
+        "exp": int((now + timedelta(hours=8)).timestamp()),
+    }
+    return jose_jwt.encode(payload, settings.cashier_jwt_secret, algorithm="HS256")
+
+
+def create_demo_admin_token() -> str:
+    """Create an 8-hour signed demo-admin JWT when Clerk keys are not configured yet."""
+    settings = get_settings()
+    now = datetime.now(timezone.utc)
+    payload = {
+        "sub": "demo-admin",
+        "email": "admin-demo@loyalfrost.in",
+        "role": "demo_admin",
         "iat": int(now.timestamp()),
         "exp": int((now + timedelta(hours=8)).timestamp()),
     }
@@ -161,6 +191,18 @@ def decode_auth_jwt(token: str) -> Dict[str, Any]:
         ) from exc
 
     try:
+        demo_claims = jose_jwt.decode(
+            token,
+            settings.cashier_jwt_secret,
+            algorithms=["HS256"],
+            options={"verify_aud": False},
+        )
+        if demo_claims.get("role") in ("demo_owner", "demo_admin"):
+            return demo_claims
+    except JWTError:
+        pass
+
+    try:
         return jose_jwt.decode(
             token,
             settings.supabase_jwt_secret,
@@ -212,11 +254,14 @@ def get_current_user(
 
 def _is_super_admin(user: Dict[str, Any]) -> bool:
     settings = get_settings()
+    claims = user.get("claims") or {}
+    if claims.get("role") == "demo_admin" and not settings.effective_clerk_jwks_url:
+        return True
+
     email = (user.get("email") or "").strip().lower()
     if email and email in settings.super_admin_email_set:
         return True
 
-    claims = user.get("claims") or {}
     meta = claims.get("public_metadata") or claims.get("metadata") or {}
     if isinstance(meta, dict) and meta.get("role") == "super_admin":
         return True
@@ -248,7 +293,20 @@ def get_owner_store(
     2. Fallback: match unique stores.owner_email == email and auto-bind clerk_user_id
     3. Legacy fallback: match stores.owner_user_id (if valid UUID)
     4. Super-admin inspection override via X-Store-Id
+    5. Demo-owner fallback (only when Clerk is not configured yet)
     """
+    settings = get_settings()
+    if user.get("user_id") == "demo-owner":
+        slug = (user.get("claims") or {}).get("store_slug") or "brewhouse-cafe"
+        if is_placeholder_supabase():
+            demo_store = find_demo_store_by_slug(slug)
+            if demo_store:
+                return demo_store
+        sb = get_supabase_client()
+        demo_resp = sb.table("stores").select("*").eq("slug", slug).limit(1).execute()
+        if demo_resp.data:
+            return demo_resp.data[0]
+
     sb = get_supabase_client()
     user_id = user["user_id"]
     email = user.get("email")

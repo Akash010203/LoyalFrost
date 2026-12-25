@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState } from "react";
+import { ReactNode, useCallback, useEffect, useState } from "react";
 import { useAuth, UserButton } from "@clerk/nextjs";
 import Image from "next/image";
 import Link from "next/link";
@@ -18,16 +18,17 @@ import {
   getOwnerOverview,
   listCashierStaff,
   OwnerAnalyticsResponse,
+  ownerDemoAuth,
+  previewAutoRetention,
   previewManualDispatch,
   sendManualDispatch,
   simulateOwnerDiscount,
   toggleCashierStaff,
+  updateOwnerAutomationRules,
   updateOwnerCashierPin,
   updateOwnerSettings,
   uploadOwnerPromoImage,
 } from "@/lib/apiClient";
-
-import { ClerkSetupNotice } from "@/components/ClerkSetupNotice";
 import { isClerkConfigured } from "@/lib/clerkConfig";
 
 const DEFAULT_SLOTS: CustomRewardSlot[] = [
@@ -39,14 +40,143 @@ const DEFAULT_SLOTS: CustomRewardSlot[] = [
 
 export default function OwnerDashboardPage() {
   if (!isClerkConfigured()) {
-    return <ClerkSetupNotice title="Owner Portal (Clerk)" />;
+    return <OwnerDashboardDemoGate />;
   }
   return <OwnerDashboardWithClerk />;
 }
 
 function OwnerDashboardWithClerk() {
   const { getToken } = useAuth();
-  const [tab, setTab] = useState<"overview" | "messaging" | "rewards" | "standee" | "cashiers" | "customers">("overview");
+  const stableGetToken = useCallback(() => getToken(), [getToken]);
+  return (
+    <OwnerDashboardView
+      getAuthToken={stableGetToken}
+      badgeLabel="Owner Portal · Clerk Verified"
+      authControl={<UserButton />}
+    />
+  );
+}
+
+function OwnerDashboardDemoGate() {
+  const [demoToken, setDemoToken] = useState<string | null>(null);
+  const [pin, setPin] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    const saved = sessionStorage.getItem("lf_demo_owner_token");
+    if (saved) setDemoToken(saved);
+  }, []);
+
+  const unlockWithPin = async (pinValue: string) => {
+    if (pinValue.length !== 4) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await ownerDemoAuth(pinValue);
+      sessionStorage.setItem("lf_demo_owner_token", res.access_token);
+      setDemoToken(res.access_token);
+    } catch (err: any) {
+      setError(err.message || "Incorrect 4-digit Owner Demo PIN.");
+      setPin("");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handlePinDigit = (digit: string) => {
+    setError(null);
+    const next = (pin + digit).slice(0, 4);
+    setPin(next);
+    if (next.length === 4) {
+      unlockWithPin(next);
+    }
+  };
+
+  const getDemoToken = useCallback(async () => demoToken, [demoToken]);
+
+  if (!demoToken) {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center bg-[#F6F8FB] px-4 py-8">
+        <Link href="/" className="mb-6">
+          <Image src="/assets/loyalfrost-logo-full.png" alt="LoyalFrost" width={160} height={36} className="h-8 w-auto" />
+        </Link>
+        <div className="w-full max-w-sm lf-card-elevated rounded-3xl p-6 text-center space-y-4">
+          <div>
+            <span className="inline-block rounded-full bg-[#EFF6FF] px-3 py-1 text-[11px] font-semibold text-[#0B63F6]">
+              Owner Demo Mode (Clerk Keys Pending)
+            </span>
+            <h1 className="mt-2 text-xl font-bold text-[#0F172A]">Owner Portal 4-Digit PIN</h1>
+            <p className="mt-1 text-xs text-[#475569]">
+              Demo 4-Digit Owner PIN: <code className="rounded bg-[#EFF6FF] px-1.5 py-0.5 font-mono font-bold text-[#0B63F6]">1234</code>
+            </p>
+          </div>
+          {error && <p className="rounded-lg bg-rose-50 p-2 text-xs font-medium text-rose-700">{error}</p>}
+          <div className="flex justify-center gap-3 py-1">
+            {[0, 1, 2, 3].map((i) => (
+              <div
+                key={i}
+                className={`h-3.5 w-3.5 rounded-full border-2 ${
+                  pin.length > i ? "border-[#0B63F6] bg-[#0B63F6]" : "border-slate-300 bg-white"
+                }`}
+              />
+            ))}
+          </div>
+          <div className="grid grid-cols-3 gap-2.5">
+            {["1","2","3","4","5","6","7","8","9","clr","0","del"].map((k, idx) =>
+              k === "clr" ? (
+                <button key={idx} type="button" onClick={() => setPin("")} className="h-14 rounded-xl border border-[#E2E8F0] bg-[#F6F8FB] text-xs font-semibold text-[#475569]">Clear</button>
+              ) : k === "del" ? (
+                <button key={idx} type="button" onClick={() => setPin((p) => p.slice(0, -1))} className="h-14 rounded-xl border border-[#E2E8F0] bg-[#F6F8FB] text-sm font-semibold">⌫</button>
+              ) : (
+                <button key={idx} type="button" onClick={() => handlePinDigit(k)} className="h-14 rounded-xl border border-[#E2E8F0] bg-white text-lg font-semibold hover:border-[#0B63F6]">{k}</button>
+              )
+            )}
+          </div>
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() => unlockWithPin("1234")}
+            className="h-11 w-full rounded-xl bg-[#0F172A] text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+          >
+            {loading ? "Unlocking..." : "Quick Unlock with Demo PIN (1234)"}
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <OwnerDashboardView
+      getAuthToken={getDemoToken}
+      badgeLabel="Owner Demo (PIN: 1234)"
+      authControl={
+        <button
+          type="button"
+          onClick={() => {
+            sessionStorage.removeItem("lf_demo_owner_token");
+            setDemoToken(null);
+            setPin("");
+          }}
+          className="rounded-lg border border-[#E2E8F0] bg-[#F6F8FB] px-3 py-1.5 text-xs font-semibold text-[#0F172A]"
+        >
+          Lock Demo
+        </button>
+      }
+    />
+  );
+}
+
+function OwnerDashboardView({
+  getAuthToken,
+  badgeLabel,
+  authControl,
+}: {
+  getAuthToken: () => Promise<string | null>;
+  badgeLabel: string;
+  authControl: ReactNode;
+}) {
+  const [tab, setTab] = useState<"overview" | "messaging" | "autopilot" | "rewards" | "standee" | "cashiers" | "customers">("overview");
   const [overview, setOverview] = useState<OwnerAnalyticsResponse | null>(null);
   const [customers, setCustomers] = useState<any[]>([]);
   const [staff, setStaff] = useState<CashierStaffItem[]>([]);
@@ -81,6 +211,23 @@ function OwnerDashboardWithClerk() {
   const [slots, setSlots] = useState<CustomRewardSlot[]>(DEFAULT_SLOTS);
   const [simResult, setSimResult] = useState<any>(null);
 
+  // Auto AI Retention (Autopilot: Birthdays, Normal Reminders, 1-20% / Custom Odds Link, Attached Images)
+  const [autoRetentionEnabled, setAutoRetentionEnabled] = useState(true);
+  const [autoBirthdayEnabled, setAutoBirthdayEnabled] = useState(true);
+  const [autoInactivityEnabled, setAutoInactivityEnabled] = useState(true);
+  const [autoExpiryNudgeEnabled, setAutoExpiryNudgeEnabled] = useState(true);
+  const [autoIncludeDiscount, setAutoIncludeDiscount] = useState(true);
+  const [autoLinkCustomOdds, setAutoLinkCustomOdds] = useState(true);
+  const [autoBdayImageUrl, setAutoBdayImageUrl] = useState("");
+  const [autoReminderImageUrl, setAutoReminderImageUrl] = useState("");
+  const [bdayAdvanceDays, setBdayAdvanceDays] = useState(2);
+  const [inactivityDays, setInactivityDays] = useState(30);
+  const [maxAutoMonth, setMaxAutoMonth] = useState(1);
+  const [minPromoCooldown, setMinPromoCooldown] = useState(14);
+  const [aiVoice, setAiVoice] = useState("warm, comfortable, friendly, local Indian hospitality");
+  const [autoPreview, setAutoPreview] = useState<any>(null);
+  const [uploadingAutoTarget, setUploadingAutoTarget] = useState<"birthday" | "reminder" | null>(null);
+
   // Cashier PIN + Staff
   const [newPin, setNewPin] = useState("");
   const [staffName, setStaffName] = useState("");
@@ -89,7 +236,7 @@ function OwnerDashboardWithClerk() {
 
   useEffect(() => {
     (async () => {
-      const token = await getToken();
+      const token = await getAuthToken();
       if (!token) return;
       try {
         const [ov, cust, stf, alert, hist] = await Promise.all([
@@ -110,6 +257,19 @@ function OwnerDashboardWithClerk() {
           setMinDisc(ov.store.min_discount ?? 1);
           setSafeCap(ov.store.safe_cap ?? 10);
           setMaxDisc(ov.store.max_discount ?? 20);
+          setAutoRetentionEnabled(ov.store.auto_retention_enabled ?? true);
+          setAutoBirthdayEnabled(ov.store.auto_birthday_enabled ?? true);
+          setAutoInactivityEnabled(ov.store.auto_inactivity_enabled ?? true);
+          setAutoExpiryNudgeEnabled(ov.store.auto_expiry_nudge_enabled ?? true);
+          setAutoIncludeDiscount(ov.store.auto_include_discount ?? true);
+          setAutoLinkCustomOdds(ov.store.auto_link_custom_odds ?? true);
+          setAutoBdayImageUrl(ov.store.auto_birthday_image_url || "");
+          setAutoReminderImageUrl(ov.store.auto_reminder_image_url || "");
+          setBdayAdvanceDays(ov.store.birthday_advance_days ?? 2);
+          setInactivityDays(ov.store.inactivity_trigger_days ?? 30);
+          setMaxAutoMonth(ov.store.max_auto_messages_per_month ?? 1);
+          setMinPromoCooldown(ov.store.min_days_between_any_promo ?? 14);
+          setAiVoice(ov.store.ai_brand_voice || "warm, comfortable, friendly, local Indian hospitality");
           if (Array.isArray(ov.store.custom_reward_slots) && ov.store.custom_reward_slots.length > 0) {
             setSlots(ov.store.custom_reward_slots);
           }
@@ -119,7 +279,7 @@ function OwnerDashboardWithClerk() {
         setToast(e.message || "Unable to load store portal.");
       }
     })();
-  }, [getToken]);
+  }, [getAuthToken]);
 
   const buildDispatchPayload = () => {
     const rewardConfig =
@@ -145,7 +305,7 @@ function OwnerDashboardWithClerk() {
   };
 
   const handleAiEnhance = async () => {
-    const token = await getToken();
+    const token = await getAuthToken();
     if (!token) return;
     try {
       const highlight =
@@ -171,7 +331,7 @@ function OwnerDashboardWithClerk() {
   const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const f = e.target.files?.[0];
     if (!f) return;
-    const token = await getToken();
+    const token = await getAuthToken();
     if (!token) return;
     setUploadingImg(true);
     try {
@@ -186,7 +346,7 @@ function OwnerDashboardWithClerk() {
   };
 
   const handlePreviewDispatch = async () => {
-    const token = await getToken();
+    const token = await getAuthToken();
     if (!token) return;
     try {
       const prev = await previewManualDispatch(token, buildDispatchPayload());
@@ -197,7 +357,7 @@ function OwnerDashboardWithClerk() {
   };
 
   const handleSendDispatch = async () => {
-    const token = await getToken();
+    const token = await getAuthToken();
     if (!token) return;
     setSendingMsg(true);
     try {
@@ -214,7 +374,7 @@ function OwnerDashboardWithClerk() {
   };
 
   const handleSaveRewards = async () => {
-    const token = await getToken();
+    const token = await getAuthToken();
     if (!token) return;
     try {
       await updateOwnerSettings(token, {
@@ -233,7 +393,7 @@ function OwnerDashboardWithClerk() {
   };
 
   const handleSimulate = async () => {
-    const token = await getToken();
+    const token = await getAuthToken();
     if (!token) return;
     try {
       const sim = await simulateOwnerDiscount(token, {
@@ -253,9 +413,78 @@ function OwnerDashboardWithClerk() {
     }
   };
 
+  const handleAutoImageUpload = async (target: "birthday" | "reminder", e: React.ChangeEvent<HTMLInputElement>) => {
+    const f = e.target.files?.[0];
+    if (!f) return;
+    const token = await getAuthToken();
+    if (!token) return;
+    setUploadingAutoTarget(target);
+    try {
+      const up = await uploadOwnerPromoImage(token, f);
+      if (target === "birthday") {
+        setAutoBdayImageUrl(up.image_url);
+      } else {
+        setAutoReminderImageUrl(up.image_url);
+      }
+      setToast(`Attached ${target} image for automatic WhatsApp messages!`);
+    } catch (err: any) {
+      setToast(err.message || "Image upload failed.");
+    } finally {
+      setUploadingAutoTarget(null);
+    }
+  };
+
+  const handleRefreshAutoPreview = async () => {
+    const token = await getAuthToken();
+    if (!token) return;
+    try {
+      const prev = await previewAutoRetention(token, {
+        auto_include_discount: autoIncludeDiscount,
+        auto_link_custom_odds: autoLinkCustomOdds,
+        auto_birthday_image_url: autoBdayImageUrl.trim() || null,
+        auto_reminder_image_url: autoReminderImageUrl.trim() || null,
+        inactivity_trigger_days: inactivityDays,
+        min_discount: minDisc,
+        max_discount: maxDisc,
+        ai_brand_voice: aiVoice,
+      });
+      setAutoPreview(prev);
+    } catch (err: any) {
+      setToast(err.message || "Could not generate preview.");
+    }
+  };
+
+  const handleSaveAutoRules = async () => {
+    const token = await getAuthToken();
+    if (!token) return;
+    try {
+      await updateOwnerAutomationRules(token, {
+        auto_retention_enabled: autoRetentionEnabled,
+        auto_birthday_enabled: autoBirthdayEnabled,
+        auto_inactivity_enabled: autoInactivityEnabled,
+        auto_expiry_nudge_enabled: autoExpiryNudgeEnabled,
+        auto_include_discount: autoIncludeDiscount,
+        auto_link_custom_odds: autoLinkCustomOdds,
+        auto_birthday_image_url: autoBdayImageUrl.trim() || null,
+        auto_reminder_image_url: autoReminderImageUrl.trim() || null,
+        birthday_advance_days: bdayAdvanceDays,
+        inactivity_trigger_days: inactivityDays,
+        min_discount: minDisc,
+        max_discount: maxDisc,
+        max_auto_messages_per_month: maxAutoMonth,
+        min_days_between_any_promo: minPromoCooldown,
+        ai_brand_voice: aiVoice,
+      });
+      setToast("Automatic AI Retention settings saved! Messages will run on schedule without asking you.");
+      handleRefreshAutoPreview();
+    } catch (err: any) {
+      setToast(err.message || "Could not save auto-retention settings.");
+    }
+  };
+
   const handleSavePin = async (e: React.FormEvent) => {
     e.preventDefault();
-    const token = await getToken();
+    const token = await getAuthToken();
     if (!token) return;
     try {
       await updateOwnerCashierPin(token, newPin);
@@ -268,7 +497,7 @@ function OwnerDashboardWithClerk() {
 
   const handleAddStaff = async (e: React.FormEvent) => {
     e.preventDefault();
-    const token = await getToken();
+    const token = await getAuthToken();
     if (!token) return;
     try {
       const added = await addCashierStaff(token, { name: staffName, phone: staffPhone, role: staffRole });
@@ -282,14 +511,14 @@ function OwnerDashboardWithClerk() {
   };
 
   const handleSendInvite = async (staffId: string) => {
-    const token = await getToken();
+    const token = await getAuthToken();
     if (!token) return;
     const inv = await getCashierInvite(token, staffId, window.location.origin);
     window.open(inv.whatsapp_url, "_blank", "noopener,noreferrer");
   };
 
   const handleExcelDownload = async () => {
-    const token = await getToken();
+    const token = await getAuthToken();
     if (!token) return;
     await downloadOwnerCustomersExcel(token, overview?.store?.slug || "shop");
   };
@@ -309,9 +538,9 @@ function OwnerDashboardWithClerk() {
           </Link>
           <div className="flex items-center gap-3">
             <span className="hidden sm:inline-block rounded-full bg-[#EFF6FF] px-3 py-1 text-[11px] font-semibold text-[#0B63F6]">
-              Owner Portal · Clerk Verified
+              {badgeLabel}
             </span>
-            <UserButton />
+            {authControl}
           </div>
         </div>
       </header>
@@ -343,7 +572,7 @@ function OwnerDashboardWithClerk() {
             <div>
               <h1 className="text-lg font-bold text-[#0F172A]">{overview?.store?.name || "Your Shop Portal"}</h1>
               <p className="text-xs text-[#64748B]">
-                Capture Mode: <b>{overview?.store?.capture_mode === "cashier_manual" ? "Cashier Manual ONLY" : "QR Scan ONLY"}</b> ·{" "}
+                Active System: <b>{overview?.store?.capture_mode === "cashier_manual" ? "Cashier Manual Entry (No Gift Card)" : "Scanner System (QR + Rewards & Gift Cards)"}</b> ·{" "}
                 {overview?.store?.is_demo_mode ? "Demo Simulation Mode" : "Meta WhatsApp Live"}
               </p>
             </div>
@@ -355,6 +584,7 @@ function OwnerDashboardWithClerk() {
             {[
               { id: "overview", label: "Overview" },
               { id: "messaging", label: "AI Messaging & Gift Cards" },
+              { id: "autopilot", label: "Auto AI Retention" },
               { id: "rewards", label: "95/5 & Custom Odds" },
               { id: "standee", label: "Unique QR" },
               { id: "cashiers", label: `Cashier & Staff (${staff.length})` },
@@ -526,6 +756,198 @@ function OwnerDashboardWithClerk() {
           </div>
         )}
 
+        {tab === "autopilot" && (
+          <div className="space-y-5 text-xs">
+            {/* Master Autopilot & Comfortable AI Voice */}
+            <div className="lf-card rounded-2xl p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <span className="inline-block rounded-full bg-emerald-50 border border-emerald-200 px-3 py-0.5 text-[11px] font-semibold text-emerald-700">
+                    Runs Daily at 11:00 AM IST · Zero Manual Approval Needed
+                  </span>
+                  <h2 className="mt-2 text-base font-bold text-[#0F172A]">Automatic AI Retention (Birthdays &amp; Normal Reminders)</h2>
+                  <p className="text-[#475569]">
+                    Sends warm, comfortable AI-crafted WhatsApp wishes &amp; comeback nudges automatically — with optional random 1–20% / Custom Odds discounts and manually attached images.
+                  </p>
+                </div>
+                <label className="flex items-center gap-2 rounded-xl border border-[#E2E8F0] bg-[#F6F8FB] px-3.5 py-2.5 font-bold text-[#0F172A] cursor-pointer">
+                  <input type="checkbox" checked={autoRetentionEnabled} onChange={(e) => setAutoRetentionEnabled(e.target.checked)} />
+                  Autopilot {autoRetentionEnabled ? "ON" : "PAUSED"}
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div className="sm:col-span-2">
+                  <label className="font-semibold text-[#0F172A]">Comfortable AI Message Tone</label>
+                  <input value={aiVoice} onChange={(e) => setAiVoice(e.target.value)} placeholder="e.g. warm, comfortable, non-pushy local hospitality" className="mt-1 h-11 w-full rounded-xl border border-[#E2E8F0] bg-white px-3 text-sm" />
+                </div>
+                <div>
+                  <label className="font-semibold text-[#0F172A]">Max Auto Msgs / Customer / Month</label>
+                  <select value={maxAutoMonth} onChange={(e) => setMaxAutoMonth(Number(e.target.value))} className="mt-1 h-11 w-full rounded-xl border border-[#E2E8F0] bg-white px-3 text-sm">
+                    <option value={1}>1 per month (Recommended)</option>
+                    <option value={2}>2 per month</option>
+                    <option value={3}>3 per month</option>
+                    <option value={4}>4 per month</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            {/* Linked Random 1-20% Discount & Custom Odds Control */}
+            <div className="lf-card rounded-2xl p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-bold text-[#0F172A]">Random Discount (1%–20%) &amp; Custom Odds Link</h3>
+                  <p className="text-[#475569]">Attach a random weighted discount automatically, or link directly to your Custom Odds slots.</p>
+                </div>
+                <button type="button" onClick={() => setTab("rewards")} className="rounded-lg border border-[#BFDBFE] bg-[#EFF6FF] px-3 py-1.5 font-semibold text-[#0B63F6]">
+                  Edit 95/5 &amp; Custom Odds →
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                <label className="flex items-center gap-2.5 rounded-xl border border-[#E2E8F0] bg-[#F6F8FB] p-3.5 font-semibold cursor-pointer">
+                  <input type="checkbox" checked={autoIncludeDiscount} onChange={(e) => setAutoIncludeDiscount(e.target.checked)} />
+                  Include Random Discount
+                </label>
+
+                <label className="flex items-center gap-2.5 rounded-xl border border-[#E2E8F0] bg-[#F6F8FB] p-3.5 font-semibold cursor-pointer">
+                  <input type="checkbox" disabled={!autoIncludeDiscount} checked={autoLinkCustomOdds} onChange={(e) => setAutoLinkCustomOdds(e.target.checked)} />
+                  Link to Custom Odds ({discountMode === "custom_outcomes" ? "Custom Slots" : "95/5 Engine"})
+                </label>
+
+                <div className="rounded-xl border border-[#E2E8F0] bg-[#F6F8FB] p-3">
+                  <label className="font-semibold">Random Range (Min % – Max %)</label>
+                  <div className="mt-1.5 flex items-center gap-2">
+                    <input type="number" min={1} max={95} disabled={!autoIncludeDiscount} value={minDisc} onChange={(e) => setMinDisc(Number(e.target.value))} className="h-9 w-full rounded-lg border border-[#E2E8F0] bg-white px-2 font-semibold" />
+                    <span>to</span>
+                    <input type="number" min={1} max={95} disabled={!autoIncludeDiscount} value={maxDisc} onChange={(e) => setMaxDisc(Number(e.target.value))} className="h-9 w-full rounded-lg border border-[#E2E8F0] bg-white px-2 font-semibold" />
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-[#E2E8F0] bg-[#F6F8FB] p-3">
+                  <label className="font-semibold">Anti-Spam Cooldown (Days)</label>
+                  <input type="number" min={3} max={90} value={minPromoCooldown} onChange={(e) => setMinPromoCooldown(Number(e.target.value))} className="mt-1.5 h-9 w-full rounded-lg border border-[#E2E8F0] bg-white px-2.5 font-semibold" />
+                </div>
+              </div>
+            </div>
+
+            {/* Autonomous Birthday & Normal Reminder Cards + Manual Image Attachments */}
+            <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+              {/* 1. Birthday Autopilot */}
+              <div className="lf-card rounded-2xl p-5 space-y-4">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-bold text-[#0F172A]">🎂 Auto Birthday Messages</h3>
+                  <label className="flex items-center gap-2 font-semibold cursor-pointer">
+                    <input type="checkbox" checked={autoBirthdayEnabled} onChange={(e) => setAutoBirthdayEnabled(e.target.checked)} />
+                    {autoBirthdayEnabled ? "Active" : "Off"}
+                  </label>
+                </div>
+
+                <div>
+                  <label className="font-semibold text-[#0F172A]">Send Days Before Birthday</label>
+                  <select value={bdayAdvanceDays} onChange={(e) => setBdayAdvanceDays(Number(e.target.value))} className="mt-1 h-10 w-full rounded-xl border border-[#E2E8F0] bg-white px-3">
+                    <option value={0}>On Exact Birthday (0 days before)</option>
+                    <option value={1}>1 day before birthday</option>
+                    <option value={2}>2 days before birthday (Recommended)</option>
+                    <option value={3}>3 days before birthday</option>
+                    <option value={7}>7 days before birthday</option>
+                  </select>
+                </div>
+
+                <div className="space-y-2 rounded-xl border border-dashed border-[#E2E8F0] bg-[#F6F8FB] p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold text-[#0F172A]">Attach Birthday Image (Manual)</span>
+                    <div className="flex gap-1.5">
+                      <label className="cursor-pointer rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 font-semibold">
+                        {uploadingAutoTarget === "birthday" ? "Uploading..." : "Upload Photo"}
+                        <input type="file" accept="image/png,image/jpeg,image/webp" onChange={(e) => handleAutoImageUpload("birthday", e)} className="hidden" />
+                      </label>
+                      {autoBdayImageUrl && (
+                        <button type="button" onClick={() => setAutoBdayImageUrl("")} className="rounded-lg bg-rose-50 px-2.5 py-1.5 font-semibold text-rose-700">Clear</button>
+                      )}
+                    </div>
+                  </div>
+                  <input value={autoBdayImageUrl} onChange={(e) => setAutoBdayImageUrl(e.target.value)} placeholder="Or paste https:// birthday photo URL" className="h-9 w-full rounded-lg border border-[#E2E8F0] bg-white px-3" />
+                </div>
+
+                <div className="overflow-hidden rounded-xl border border-emerald-200 bg-emerald-50">
+                  {autoBdayImageUrl && <img src={autoBdayImageUrl} alt="Birthday attachment" className="max-h-40 w-full object-cover" />}
+                  <div className="p-3.5 space-y-1">
+                    <p className="text-[11px] font-bold uppercase text-emerald-800">
+                      Live Birthday Preview {autoPreview?.birthday_preview?.discount_percent ? `· ${autoPreview.birthday_preview.discount_percent}% OFF` : ""}
+                    </p>
+                    <p className="whitespace-pre-line text-[#0F172A]">
+                      {autoPreview?.birthday_preview?.text ||
+                        `🎂 Happy Birthday Aarav! Wishing you a cozy celebration from ${overview?.store?.name || "us"}.${autoIncludeDiscount ? ` Enjoy a surprise ${minDisc}–${maxDisc}% OFF birthday treat!` : ""}`}
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              {/* 2. Normal Reminder Autopilot */}
+              <div className="lf-card rounded-2xl p-5 space-y-4">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-bold text-[#0F172A]">💬 Auto Normal Reminders</h3>
+                  <label className="flex items-center gap-2 font-semibold cursor-pointer">
+                    <input type="checkbox" checked={autoInactivityEnabled} onChange={(e) => setAutoInactivityEnabled(e.target.checked)} />
+                    {autoInactivityEnabled ? "Active" : "Off"}
+                  </label>
+                </div>
+
+                <div>
+                  <label className="font-semibold text-[#0F172A]">Send After Inactivity (Days: 1–365)</label>
+                  <input type="number" min={1} max={365} value={inactivityDays} onChange={(e) => setInactivityDays(Number(e.target.value))} className="mt-1 h-10 w-full rounded-xl border border-[#E2E8F0] bg-white px-3 font-semibold" />
+                </div>
+
+                <div className="space-y-2 rounded-xl border border-dashed border-[#E2E8F0] bg-[#F6F8FB] p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold text-[#0F172A]">Attach Reminder Image (Manual)</span>
+                    <div className="flex gap-1.5">
+                      <label className="cursor-pointer rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 font-semibold">
+                        {uploadingAutoTarget === "reminder" ? "Uploading..." : "Upload Photo"}
+                        <input type="file" accept="image/png,image/jpeg,image/webp" onChange={(e) => handleAutoImageUpload("reminder", e)} className="hidden" />
+                      </label>
+                      {autoReminderImageUrl && (
+                        <button type="button" onClick={() => setAutoReminderImageUrl("")} className="rounded-lg bg-rose-50 px-2.5 py-1.5 font-semibold text-rose-700">Clear</button>
+                      )}
+                    </div>
+                  </div>
+                  <input value={autoReminderImageUrl} onChange={(e) => setAutoReminderImageUrl(e.target.value)} placeholder="Or paste https:// reminder photo URL" className="h-9 w-full rounded-lg border border-[#E2E8F0] bg-white px-3" />
+                </div>
+
+                <div className="overflow-hidden rounded-xl border border-emerald-200 bg-emerald-50">
+                  {autoReminderImageUrl && <img src={autoReminderImageUrl} alt="Reminder attachment" className="max-h-40 w-full object-cover" />}
+                  <div className="p-3.5 space-y-1">
+                    <p className="text-[11px] font-bold uppercase text-emerald-800">
+                      Live Reminder Preview {autoPreview?.reminder_preview?.discount_percent ? `· ${autoPreview.reminder_preview.discount_percent}% OFF` : ""}
+                    </p>
+                    <p className="whitespace-pre-line text-[#0F172A]">
+                      {autoPreview?.reminder_preview?.text ||
+                        `☕ Just a warm hello from ${overview?.store?.name || "us"}! Whenever you're around, drop by for a relaxing visit.${autoIncludeDiscount ? ` Your linked ${minDisc}–${maxDisc}% OFF comeback reward is ready.` : ""}`}
+                    </p>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 lf-card rounded-2xl p-4">
+              <label className="flex items-center gap-2 font-semibold cursor-pointer">
+                <input type="checkbox" checked={autoExpiryNudgeEnabled} onChange={(e) => setAutoExpiryNudgeEnabled(e.target.checked)} />
+                Also send automatic 48-hour expiry nudge for unredeemed vouchers (Quiet Hours: 9 PM – 9 AM IST)
+              </label>
+              <div className="flex flex-wrap gap-2">
+                <button type="button" onClick={handleRefreshAutoPreview} className="h-11 rounded-xl border border-[#E2E8F0] bg-white px-4 font-semibold text-[#0F172A] hover:border-[#0B63F6]">
+                  Generate Comfortable AI Preview
+                </button>
+                <button type="button" onClick={handleSaveAutoRules} className="h-11 rounded-xl bg-[#0B63F6] px-5 font-semibold text-white hover:bg-[#0952CC]">
+                  Save Auto Retention Settings
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
         {tab === "rewards" && (
           <div className="lf-card rounded-2xl p-5 space-y-5 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -616,8 +1038,8 @@ function OwnerDashboardWithClerk() {
         {tab === "cashiers" && (
           <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
             <form onSubmit={handleSavePin} className="lf-card rounded-2xl p-5 space-y-3 lg:col-span-5">
-              <h2 className="text-base font-bold">Set Counter Cashier PIN</h2>
-              <input required maxLength={6} minLength={4} pattern="[0-9]{4,6}" value={newPin} onChange={(e) => setNewPin(e.target.value)} placeholder="New 4–6 digit PIN" className="h-11 w-full rounded-xl border border-[#E2E8F0] px-3.5 font-mono text-sm tracking-widest" />
+              <h2 className="text-base font-bold">Set Counter Cashier 4-Digit PIN</h2>
+              <input required maxLength={4} minLength={4} pattern="[0-9]{4}" inputMode="numeric" value={newPin} onChange={(e) => setNewPin(e.target.value.replace(/\D/g, "").slice(0, 4))} placeholder="New 4-digit PIN (e.g. 1234)" className="h-11 w-full rounded-xl border border-[#E2E8F0] px-3.5 font-mono text-sm tracking-widest" />
               <button type="submit" className="h-11 w-full rounded-xl bg-[#0F172A] text-xs font-semibold text-white">Save Cashier PIN</button>
             </form>
             <div className="lf-card rounded-2xl p-5 space-y-4 lg:col-span-7">
@@ -634,8 +1056,8 @@ function OwnerDashboardWithClerk() {
                     <div><p className="font-bold">{stf.name} · {stf.role}</p><p className="font-mono text-[11px] text-[#64748B]">{stf.phone_e164}</p></div>
                     <div className="flex gap-1.5">
                       <button type="button" onClick={() => handleSendInvite(stf.id)} className="rounded-lg bg-emerald-600 px-3 py-1.5 font-semibold text-white">Send WhatsApp</button>
-                      <button type="button" onClick={async () => { const t = await getToken(); if (t) { await toggleCashierStaff(t, stf.id, !stf.is_active); setStaff(staff.map((x) => x.id === stf.id ? { ...x, is_active: !x.is_active } : x)); } }} className="rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1.5 font-semibold">{stf.is_active ? "Pause" : "Allow"}</button>
-                      <button type="button" onClick={async () => { const t = await getToken(); if (t) { await deleteCashierStaff(t, stf.id); setStaff(staff.filter((x) => x.id !== stf.id)); } }} className="rounded-lg bg-rose-50 px-2.5 py-1.5 font-semibold text-rose-700">Remove</button>
+                      <button type="button" onClick={async () => { const t = await getAuthToken(); if (t) { await toggleCashierStaff(t, stf.id, !stf.is_active); setStaff(staff.map((x) => x.id === stf.id ? { ...x, is_active: !x.is_active } : x)); } }} className="rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1.5 font-semibold">{stf.is_active ? "Pause" : "Allow"}</button>
+                      <button type="button" onClick={async () => { const t = await getAuthToken(); if (t) { await deleteCashierStaff(t, stf.id); setStaff(staff.filter((x) => x.id !== stf.id)); } }} className="rounded-lg bg-rose-50 px-2.5 py-1.5 font-semibold text-rose-700">Remove</button>
                     </div>
                   </div>
                 ))}

@@ -4,6 +4,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 
+from app.core.config import get_settings
 from app.core.security import get_owner_store
 from app.core.supabase_client import get_supabase_client
 from app.schemas.messaging import (
@@ -277,6 +278,38 @@ def preview_manual_dispatch(
     store: Dict[str, Any] = Depends(get_owner_store),
 ) -> PreviewDispatchResponse:
     """Dry-run anti-spam check, Meta cost estimator, and live WhatsApp bubble preview."""
+    if "placeholder.supabase.co" in get_settings().supabase_url:
+        rc = payload.reward_config
+        validity_days = rc.validity_days if rc else int(store.get("coupon_validity_days", 14))
+        valid_till = (datetime.now(IST) + timedelta(days=validity_days)).strftime("%d %b %Y")
+        sample_code = (
+            generate_coupon_code("festival_campaign", reward_type="flat_gift_card", flat_amount_inr=int(rc.flat_amount_inr or 250))
+            if rc and rc.reward_type == "flat_gift_card"
+            else (
+                generate_coupon_code("festival_campaign", reward_type="freebie_item", freebie_label=rc.freebie_label)
+                if rc and rc.reward_type == "freebie_item"
+                else (generate_coupon_code("manual_discount", discount_pct=int(rc.discount_percent or 10)) if rc else None)
+            )
+        )
+        reward_display = (
+            f"₹{int(rc.flat_amount_inr or 250)} Gift Card"
+            if rc and rc.reward_type == "flat_gift_card"
+            else (rc.freebie_label or "Freebie Perk" if rc and rc.reward_type == "freebie_item" else f"{int(rc.discount_percent or 10)}% OFF" if rc else "Special Offer")
+        )
+        tpl, _, rendered = _build_template_params(store, "Aarav", payload, sample_code, reward_display, valid_till)
+        return PreviewDispatchResponse(
+            total_matched_customers=2,
+            eligible_to_send_count=2,
+            skipped_opted_out_count=0,
+            skipped_antispam_count=0,
+            antispam_explanation="All 2 demo customers pass the anti-spam shield.",
+            estimated_meta_cost_inr=0.0,
+            master_template_name=tpl,
+            sample_whatsapp_bubble_text=rendered,
+            sample_coupon_code=sample_code,
+            image_url=payload.image_url,
+        )
+
     matched = _fetch_target_customers(store["id"], payload)
     store_used = get_store_monthly_send_count(store["id"])
     allow_bypass = payload.target_mode == "single_customer" and payload.bypass_cooldown_for_single
@@ -359,6 +392,14 @@ def send_manual_dispatch(
     store: Dict[str, Any] = Depends(get_owner_store),
 ) -> SendManualResponse:
     """Validate manual dispatch, record audit row, and execute WhatsApp sends in BackgroundTasks."""
+    if "placeholder.supabase.co" in get_settings().supabase_url:
+        return SendManualResponse(
+            dispatch_id="demo-dispatch-1",
+            queued_count=2,
+            skipped_antispam_count=0,
+            estimated_cost_inr=0.0,
+            master_template_name=resolve_manual_master_template(payload.message_type),
+        )
     sb = get_supabase_client()
     matched = _fetch_target_customers(store["id"], payload)
     store_used = get_store_monthly_send_count(store["id"])
@@ -434,6 +475,8 @@ def send_manual_dispatch(
 @router.get("/manual-history", response_model=ManualHistoryResponse)
 def get_manual_history(store: Dict[str, Any] = Depends(get_owner_store)) -> ManualHistoryResponse:
     """List past manual owner dispatches, gift cards issued, redemption counts, and cost."""
+    if "placeholder.supabase.co" in get_settings().supabase_url:
+        return ManualHistoryResponse(items=[], total=0)
     sb = get_supabase_client()
     rows = (
         sb.table("manual_dispatches")

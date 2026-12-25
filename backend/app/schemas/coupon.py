@@ -55,8 +55,8 @@ class CashierInviteResponse(BaseModel):
 class CashierManualCaptureRequest(BaseModel):
     name: str = Field(min_length=2, max_length=80)
     phone: str = Field(min_length=10, max_length=16)
-    birth_month: Optional[int] = Field(default=None, ge=1, le=12)
-    birth_day: Optional[int] = Field(default=None, ge=1, le=31)
+    birth_month: int = Field(ge=1, le=12)
+    birth_day: int = Field(ge=1, le=31)
 
 
 class CashierManualCaptureResponse(BaseModel):
@@ -64,18 +64,12 @@ class CashierManualCaptureResponse(BaseModel):
     customer_name: str
     phone: str
     masked_phone: str
-    coupon_id: str
-    coupon_code: str
+    birth_month: Optional[int] = None
+    birth_day: Optional[int] = None
     visit_count: int
-    discount_percent: int
-    is_jackpot: bool
-    is_better_luck: bool
-    label: str
-    tier_reason: str
-    expires_at: datetime
-    expiry_minutes: int
-    whatsapp_status: str
-    whatsapp_preview: str
+    reward_issued: bool = False
+    message: str
+    created_at: datetime
 
 
 class CouponVerifyRequest(BaseModel):

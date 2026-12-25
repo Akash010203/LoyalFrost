@@ -176,3 +176,79 @@ def test_fastapi_auth_guards_and_health():
     assert client.get("/api/v1/admin/overview").status_code == 401
     assert client.post("/api/v1/cron/daily-retention").status_code == 401
 
+    # Demo 4-digit PIN (1234) works for both Cashier & Owner when unconfigured
+    c_auth = client.post("/api/v1/cashier/brewhouse-cafe/auth", json={"pin": "1234"})
+    assert c_auth.status_code == 200
+    assert c_auth.json()["access_token"]
+
+    o_auth = client.post("/api/v1/owner/demo-auth", json={"pin": "1234"})
+    assert o_auth.status_code == 200
+    ov = client.get("/api/v1/owner/overview", headers={"Authorization": f"Bearer {o_auth.json()['access_token']}"})
+    assert ov.status_code == 200
+
+    a_auth = client.post("/api/v1/admin/demo-auth", json={"pin": "1234"})
+    assert a_auth.status_code == 200
+    aov = client.get("/api/v1/admin/overview", headers={"Authorization": f"Bearer {a_auth.json()['access_token']}"})
+    assert aov.status_code == 200
+    astores = client.get("/api/v1/admin/stores", headers={"Authorization": f"Bearer {a_auth.json()['access_token']}"})
+    assert astores.status_code == 200
+    assert astores.json()["total"] >= 3
+
+    # System 1 (qr_scan) blocks manual-capture; System 2 (cashier_manual) blocks QR capture & adds customer with NO gift card
+    c_headers = {"Authorization": f"Bearer {c_auth.json()['access_token']}"}
+    assert client.post(
+        "/api/v1/cashier/brewhouse-cafe/manual-capture",
+        headers=c_headers,
+        json={"name": "Test Guest", "phone": "9876543211", "birth_month": 5, "birth_day": 14},
+    ).status_code == 403
+
+    volt_auth = client.post("/api/v1/cashier/volt-mobile-zone/auth", json={"pin": "1234"})
+    assert volt_auth.status_code == 200
+    assert volt_auth.json()["capture_mode"] == "cashier_manual"
+    v_headers = {"Authorization": f"Bearer {volt_auth.json()['access_token']}"}
+    mc = client.post(
+        "/api/v1/cashier/volt-mobile-zone/manual-capture",
+        headers=v_headers,
+        json={"name": "Test Guest", "phone": "9876543211", "birth_month": 5, "birth_day": 14},
+    )
+    assert mc.status_code == 200
+    assert mc.json()["reward_issued"] is False
+    assert mc.json()["visit_count"] == 1
+
+    # Scanner voucher verify must be blocked when cashier_manual is active
+    assert client.post(
+        "/api/v1/cashier/volt-mobile-zone/verify",
+        headers=v_headers,
+        json={"query": "WELC-08-K9M4"},
+    ).status_code == 403
+
+    # Auto AI Retention rules update & comfortable AI preview (with images + custom odds link)
+    o_headers = {"Authorization": f"Bearer {o_auth.json()['access_token']}"}
+    rules_resp = client.patch(
+        "/api/v1/owner/automation-rules",
+        headers=o_headers,
+        json={
+            "auto_retention_enabled": True,
+            "auto_birthday_enabled": True,
+            "auto_inactivity_enabled": True,
+            "auto_include_discount": True,
+            "auto_link_custom_odds": True,
+            "auto_birthday_image_url": "https://example.com/bday.png",
+            "auto_reminder_image_url": "https://example.com/comeback.png",
+        },
+    )
+    assert rules_resp.status_code == 200
+    assert rules_resp.json()["auto_birthday_image_url"] == "https://example.com/bday.png"
+
+    prev_resp = client.post(
+        "/api/v1/owner/auto-retention/preview",
+        headers=o_headers,
+        json={"auto_include_discount": True, "auto_link_custom_odds": True},
+    )
+    assert prev_resp.status_code == 200
+    pdata = prev_resp.json()
+    assert 1 <= pdata["birthday_preview"]["discount_percent"] <= 20
+    assert 1 <= pdata["reminder_preview"]["discount_percent"] <= 20
+    assert pdata["birthday_preview"]["image_url"] == "https://example.com/bday.png"
+    assert pdata["reminder_preview"]["image_url"] == "https://example.com/comeback.png"
+

@@ -24,10 +24,16 @@ CLOSERS = [
 ]
 
 CHECKIN_VARIANTS = [
-    "✨ It's been {days} days since your last visit to {store} — we saved a fresh {category} treat for you!",
-    "🎉 Hey! {store} misses hosting you! Come back for your favorite {category} pick & a surprise perk.",
-    "💫 Long time no see ({days} days)! Drop by {store} this week and enjoy a special regular's reward.",
-    "🌟 Thinking of a quick refresh? Your VIP comeback voucher at {store} is unlocked & waiting!",
+    "✨ It's been a little while ({days} days) — your favorite {category} corner at {store} is always ready for you!",
+    "☕ Just a warm hello from {store}! Whenever you're in the mood for a relaxing {category} break, we'd love to see you.",
+    "💫 Hope your week is going smoothly! Drop by {store} anytime for a fresh {category} treat on your next visit.",
+    "🌟 Missing your friendly face at {store}! Take it easy and enjoy a little regular's perk when you swing by.",
+]
+
+BIRTHDAY_VARIANTS = [
+    "🎂 Wishing you a joyful birthday ahead from all of us at {store}! Come celebrate with a cozy {category} treat on us.",
+    "🎉 Happy Birthday week from {store}! Here's a little celebratory {category} gift to brighten your special day.",
+    "✨ Warmest birthday wishes from the {store} family! Drop by whenever you celebrate and enjoy a special birthday treat.",
 ]
 
 
@@ -269,6 +275,26 @@ async def generate_personalized_checkin_hook(
         category=category,
     )
     return hook, next_variant
+
+
+async def generate_comfortable_birthday_hook(
+    store: Dict[str, Any],
+    customer: Dict[str, Any],
+) -> str:
+    """Return a warm, comfortable, non-pushy AI birthday greeting tailored to the shop."""
+    category = (store.get("custom_business_type") or store.get("business_type") or "shop").replace("_", " ")
+    store_name = store.get("name", "our store")
+    voice = store.get("ai_brand_voice") or "warm, comfortable, friendly"
+
+    llm_hook = await _call_llm_chat(
+        f"Write 1 warm, comfortable, non-pushy birthday greeting (max 140 chars) for {customer.get('name', 'friend')} "
+        f"from {store_name} ({category}). Voice: {voice}. Include 1-2 gentle emojis.",
+        "Autonomous birthday treat message; feel natural and hospitable, not salesy.",
+    )
+    if llm_hook:
+        return llm_hook[:180]
+
+    return secrets.choice(BIRTHDAY_VARIANTS).format(store=store_name, category=category)
 
 
 def generate_24h_auto_reply(store_name: str, incoming_text: str) -> str:

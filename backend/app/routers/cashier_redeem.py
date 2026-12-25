@@ -1,10 +1,17 @@
+import secrets
 from datetime import datetime, timedelta, timezone
-from typing import Optional
+from typing import Any, Dict, List, Optional
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
+from app.core.demo_state import (
+    DEMO_CUSTOMERS,
+    find_demo_store_by_id,
+    find_demo_store_by_slug,
+    is_placeholder_supabase,
+)
 from app.core.security import create_cashier_token, verify_cashier_token, verify_pin
 from app.core.supabase_client import get_supabase_client
 from app.schemas.coupon import (
@@ -20,20 +27,56 @@ from app.schemas.coupon import (
     TodayRedemptionsResponse,
 )
 from app.services.coupon_service import (
-    create_coupon_record,
+    compute_bill_discount,
     format_reward_badge,
-    get_jackpots_awarded_today,
     redeem_coupon_atomic,
     verify_coupon_lookup,
 )
-from app.services.discount_engine import roll_weighted_discount
-from app.services.master_templates import render_master_template
 from app.services.phone_utils import mask_phone, normalize_indian_phone
-from app.services.whatsapp_client import send_whatsapp_template
 
 router = APIRouter(prefix="/api/v1/cashier", tags=["Cashier Redeem"])
 cashier_bearer = HTTPBearer(auto_error=False)
 IST = ZoneInfo("Asia/Kolkata")
+
+_DEMO_COUPONS: Dict[str, Dict[str, Any]] = {
+    "WELC-08-K9M4": {
+        "coupon_id": "demo-cp-1",
+        "code": "WELC-08-K9M4",
+        "reward_type": "percent_discount",
+        "discount_percent": 8,
+        "flat_amount_inr": None,
+        "min_bill_inr": 0,
+        "freebie_label": None,
+        "personal_note": "Welcome brew perk",
+        "is_jackpot": False,
+        "trigger_type": "welcome",
+        "issued_by": "system_auto",
+        "is_redeemed": False,
+        "redeemed_at": None,
+        "customer_name": "Aarav Sharma",
+        "masked_phone": "+91 XXXXX-3210",
+        "visit_count": 1,
+    },
+    "GIFT-250-P4X7": {
+        "coupon_id": "demo-cp-2",
+        "code": "GIFT-250-P4X7",
+        "reward_type": "flat_gift_card",
+        "discount_percent": None,
+        "flat_amount_inr": 250,
+        "min_bill_inr": 799,
+        "freebie_label": None,
+        "personal_note": "VIP Gift Card",
+        "is_jackpot": False,
+        "trigger_type": "festival_campaign",
+        "issued_by": "owner_manual",
+        "is_redeemed": False,
+        "redeemed_at": None,
+        "customer_name": "Priya Verma",
+        "masked_phone": "+91 XXXXX-7741",
+        "visit_count": 3,
+    },
+}
+_DEMO_TODAY: List[TodayRedemptionItem] = []
 
 
 def _require_cashier(
@@ -43,19 +86,53 @@ def _require_cashier(
     if not credentials or not credentials.credentials:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Cashier authentication required. Please enter PIN.",
+            detail="Cashier authentication required. Please enter 4-digit PIN.",
         )
     return verify_cashier_token(credentials.credentials, expected_slug=slug.strip().lower())
 
 
+def _get_store_for_session(store_id: str) -> Dict[str, Any]:
+    if is_placeholder_supabase():
+        st = find_demo_store_by_id(store_id)
+        if not st:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Store not found.")
+        return st
+    sb = get_supabase_client()
+    resp = sb.table("stores").select("*").eq("id", store_id).limit(1).execute()
+    if not resp.data:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Store not found.")
+    return resp.data[0]
+
+
 @router.post("/{slug}/auth", response_model=CashierAuthResponse)
 def cashier_pin_auth(slug: str, payload: CashierAuthRequest) -> CashierAuthResponse:
-    """Authenticate cashier counter via 4-6 digit bcrypt-hashed store PIN."""
+    """Authenticate cashier counter via 4-digit PIN and return the store's active capture system."""
+    clean_slug = slug.strip().lower()
+    if is_placeholder_supabase():
+        store = find_demo_store_by_slug(clean_slug)
+        if not store:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Store not found.")
+        if not store.get("is_active", True):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Store is currently paused by agency admin.")
+        if payload.pin != "1234":
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Incorrect cashier PIN. Demo PIN is 1234.",
+            )
+        token = create_cashier_token(store_id=store["id"], slug=store["slug"])
+        return CashierAuthResponse(
+            access_token=token,
+            store_id=store["id"],
+            store_name=store["name"],
+            slug=store["slug"],
+            capture_mode=store.get("capture_mode") or "qr_scan",
+        )
+
     sb = get_supabase_client()
     resp = (
         sb.table("stores")
         .select("id, slug, name, cashier_pin_hash, capture_mode, is_active")
-        .eq("slug", slug.strip().lower())
+        .eq("slug", clean_slug)
         .limit(1)
         .execute()
     )
@@ -90,7 +167,49 @@ def cashier_verify_coupon(
     payload: CouponVerifyRequest,
     session=Depends(_require_cashier),
 ) -> CouponDetailsResponse:
-    """Look up a coupon by exact code or last 4-10 customer phone digits (store-locked)."""
+    """Scanner System only: Look up a coupon by exact code or last 4-10 phone digits."""
+    store = _get_store_for_session(session["store_id"])
+    if store.get("capture_mode", "qr_scan") != "qr_scan":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Scanner / Voucher system is disabled for this shop (Cashier Manual mode is active).",
+        )
+
+    if is_placeholder_supabase():
+        q = payload.query.strip().upper()
+        cp = _DEMO_COUPONS.get(q)
+        if not cp and q.endswith("3210"):
+            cp = _DEMO_COUPONS["WELC-08-K9M4"]
+        if not cp and q.endswith("7741"):
+            cp = _DEMO_COUPONS["GIFT-250-P4X7"]
+        if not cp:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Demo voucher not found. Try WELC-08-K9M4, GIFT-250-P4X7, or 3210.",
+            )
+        exp = datetime.now(timezone.utc) + timedelta(minutes=10)
+        return CouponDetailsResponse(
+            coupon_id=cp["coupon_id"],
+            code=cp["code"],
+            reward_type=cp["reward_type"],
+            discount_percent=cp["discount_percent"],
+            flat_amount_inr=cp["flat_amount_inr"],
+            min_bill_inr=cp["min_bill_inr"],
+            freebie_label=cp["freebie_label"],
+            personal_note=cp["personal_note"],
+            reward_badge=format_reward_badge(cp),
+            is_jackpot=cp["is_jackpot"],
+            trigger_type=cp["trigger_type"],
+            issued_by=cp["issued_by"],
+            status="redeemed" if cp["is_redeemed"] else "valid",
+            is_redeemed=cp["is_redeemed"],
+            redeemed_at=cp["redeemed_at"],
+            expires_at=exp,
+            customer_name=cp["customer_name"],
+            masked_phone=cp["masked_phone"],
+            visit_count=cp["visit_count"],
+        )
+
     coupon = verify_coupon_lookup(session["store_id"], payload.query)
     customer = coupon.get("customers") or {}
     expires_at = datetime.fromisoformat(coupon["expires_at"].replace("Z", "+00:00"))
@@ -134,7 +253,64 @@ def cashier_redeem_coupon(
     payload: CouponRedeemRequest,
     session=Depends(_require_cashier),
 ) -> CouponRedeemResponse:
-    """Atomically mark coupon redeemed, persist bill math, and bump visit count."""
+    """Scanner System only: Atomically mark coupon redeemed, persist bill math, and bump visit count."""
+    store = _get_store_for_session(session["store_id"])
+    if store.get("capture_mode", "qr_scan") != "qr_scan":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Voucher redemption is disabled in Cashier Manual mode.",
+        )
+
+    if is_placeholder_supabase():
+        cp = next((c for c in _DEMO_COUPONS.values() if c["coupon_id"] == payload.coupon_id), None)
+        if not cp:
+            raise HTTPException(status_code=404, detail="Coupon not found.")
+        if cp["is_redeemed"]:
+            raise HTTPException(status_code=409, detail="Coupon already redeemed.")
+        if payload.bill_amount_inr is not None and cp["min_bill_inr"] > 0 and payload.bill_amount_inr < cp["min_bill_inr"]:
+            raise HTTPException(status_code=422, detail=f"Minimum bill amount of ₹{cp['min_bill_inr']} is required.")
+        math = compute_bill_discount(
+            cp["reward_type"], payload.bill_amount_inr, cp["discount_percent"], cp["flat_amount_inr"], cp["min_bill_inr"]
+        )
+        now_dt = datetime.now(timezone.utc)
+        cp["is_redeemed"] = True
+        cp["redeemed_at"] = now_dt
+        cp["visit_count"] += 1
+        badge = format_reward_badge(cp)
+        _DEMO_TODAY.insert(
+            0,
+            TodayRedemptionItem(
+                coupon_id=cp["coupon_id"],
+                code=cp["code"],
+                reward_type=cp["reward_type"],
+                reward_badge=badge,
+                customer_name=cp["customer_name"],
+                masked_phone=cp["masked_phone"],
+                bill_amount_inr=payload.bill_amount_inr,
+                discount_amount_inr=math["discount_amount_inr"],
+                final_payable_inr=math["final_payable_inr"],
+                redeemed_at=now_dt,
+            ),
+        )
+        return CouponRedeemResponse(
+            success=True,
+            coupon_id=cp["coupon_id"],
+            code=cp["code"],
+            reward_type=cp["reward_type"],
+            reward_badge=badge,
+            discount_percent=cp["discount_percent"],
+            flat_amount_inr=cp["flat_amount_inr"],
+            min_bill_inr=cp["min_bill_inr"],
+            freebie_label=cp["freebie_label"],
+            personal_note=cp["personal_note"],
+            redeemed_at=now_dt,
+            bill_amount_inr=payload.bill_amount_inr,
+            discount_amount_inr=math["discount_amount_inr"],
+            final_payable_inr=math["final_payable_inr"],
+            customer_name=cp["customer_name"],
+            new_visit_count=cp["visit_count"],
+        )
+
     result = redeem_coupon_atomic(
         store_id=session["store_id"],
         coupon_id=payload.coupon_id,
@@ -166,6 +342,16 @@ def cashier_today_redemptions(
     session=Depends(_require_cashier),
 ) -> TodayRedemptionsResponse:
     """List coupons redeemed today (IST) at this counter."""
+    if is_placeholder_supabase():
+        total_bill = sum(float(i.bill_amount_inr or 0) for i in _DEMO_TODAY)
+        total_disc = sum(float(i.discount_amount_inr or 0) for i in _DEMO_TODAY)
+        return TodayRedemptionsResponse(
+            count=len(_DEMO_TODAY),
+            total_bill_inr=round(total_bill, 2),
+            total_discount_inr=round(total_disc, 2),
+            items=_DEMO_TODAY,
+        )
+
     sb = get_supabase_client()
     today_start_ist = datetime.now(IST).replace(hour=0, minute=0, second=0, microsecond=0)
     today_start_utc = today_start_ist.astimezone(timezone.utc).isoformat()
@@ -215,33 +401,106 @@ def cashier_today_redemptions(
     )
 
 
+@router.get("/{slug}/manual-customers")
+def cashier_manual_customers_list(
+    slug: str,
+    session=Depends(_require_cashier),
+) -> Dict[str, Any]:
+    """Cashier Manual System: list recent customers added to the shop database."""
+    store = _get_store_for_session(session["store_id"])
+    if is_placeholder_supabase():
+        rows = [c for c in DEMO_CUSTOMERS if c["store_id"] == store["id"]]
+    else:
+        sb = get_supabase_client()
+        rows = (
+            sb.table("customers")
+            .select("id, name, phone, birth_month, birth_day, visit_count, last_visit_at, created_at")
+            .eq("store_id", store["id"])
+            .order("last_visit_at", desc=True)
+            .limit(25)
+            .execute()
+            .data
+            or []
+        )
+    items = [
+        {
+            "id": r["id"],
+            "name": r["name"],
+            "masked_phone": mask_phone(r["phone"]),
+            "birth_month": r.get("birth_month"),
+            "birth_day": r.get("birth_day"),
+            "visit_count": int(r.get("visit_count") or 1),
+            "last_visit_at": r.get("last_visit_at"),
+        }
+        for r in rows
+    ]
+    return {"items": items, "total": len(items)}
+
+
 @router.post("/{slug}/manual-capture", response_model=CashierManualCaptureResponse)
-async def cashier_manual_customer_capture(
+def cashier_manual_customer_capture(
     slug: str,
     payload: CashierManualCaptureRequest,
     session=Depends(_require_cashier),
 ) -> CashierManualCaptureResponse:
     """
-    Mutually exclusive Cashier Manual Entry mode:
-    Only allowed when store.capture_mode == 'cashier_manual'.
-    Captures customer name, WhatsApp number, and birthday, runs progressive weighted discount,
-    persists a 10-minute store-locked coupon, and sends WhatsApp confirmation.
+    Mutually exclusive Cashier Manual System (NO gift card, NO voucher issued):
+    Only allowed when Super Admin sets store.capture_mode == 'cashier_manual'.
+    Cashier asks for Customer Name, 10-digit WhatsApp Number, and Birthday and saves directly to database.
     """
-    sb = get_supabase_client()
-    store_resp = sb.table("stores").select("*").eq("id", session["store_id"]).limit(1).execute()
-    if not store_resp.data:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Store not found.")
-    store = store_resp.data[0]
+    store = _get_store_for_session(session["store_id"])
     if store.get("capture_mode", "qr_scan") != "cashier_manual":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Cashier manual capture is disabled for this shop (QR Scan mode is active). Only 1 capture mode can be active at a time.",
+            detail="Cashier manual capture is disabled for this shop (Scanner System is active). Only 1 system can be active at a time.",
         )
 
     phone_e164 = normalize_indian_phone(payload.phone)
     now_utc = datetime.now(timezone.utc)
     now_iso = now_utc.isoformat()
 
+    if is_placeholder_supabase():
+        existing_demo = next(
+            (c for c in DEMO_CUSTOMERS if c["store_id"] == store["id"] and c["phone"] == phone_e164),
+            None,
+        )
+        if existing_demo:
+            existing_demo["name"] = payload.name.strip()
+            existing_demo["birth_month"] = payload.birth_month
+            existing_demo["birth_day"] = payload.birth_day
+            existing_demo["visit_count"] = int(existing_demo.get("visit_count") or 1) + 1
+            existing_demo["last_visit_at"] = now_iso
+            cust = existing_demo
+        else:
+            cust = {
+                "id": f"demo-cust-{secrets.token_hex(4)}",
+                "store_id": store["id"],
+                "name": payload.name.strip(),
+                "phone": phone_e164,
+                "birth_month": payload.birth_month,
+                "birth_day": payload.birth_day,
+                "visit_count": 1,
+                "last_visit_at": now_iso,
+                "last_promo_sent_at": None,
+                "opted_in": True,
+                "created_at": now_iso,
+            }
+            DEMO_CUSTOMERS.insert(0, cust)
+
+        return CashierManualCaptureResponse(
+            customer_id=cust["id"],
+            customer_name=cust["name"],
+            phone=phone_e164,
+            masked_phone=mask_phone(phone_e164),
+            birth_month=cust.get("birth_month"),
+            birth_day=cust.get("birth_day"),
+            visit_count=int(cust["visit_count"]),
+            reward_issued=False,
+            message=f"Saved {cust['name']} ({mask_phone(phone_e164)}) to customer database (Visit #{cust['visit_count']}, no gift card issued).",
+            created_at=now_utc,
+        )
+
+    sb = get_supabase_client()
     existing = (
         sb.table("customers")
         .select("*")
@@ -252,19 +511,14 @@ async def cashier_manual_customer_capture(
     )
     if existing.data:
         cust = existing.data[0]
-        visit_count = int(cust.get("visit_count") or 1)
-        last_dt_raw = cust.get("last_visit_at")
-        if last_dt_raw:
-            last_dt = datetime.fromisoformat(str(last_dt_raw).replace("Z", "+00:00"))
-            if (now_utc - last_dt) >= timedelta(hours=12):
-                visit_count += 1
+        visit_count = int(cust.get("visit_count") or 1) + 1
         updated = (
             sb.table("customers")
             .update(
                 {
                     "name": payload.name.strip(),
-                    "birth_month": payload.birth_month or cust.get("birth_month"),
-                    "birth_day": payload.birth_day or cust.get("birth_day"),
+                    "birth_month": payload.birth_month,
+                    "birth_day": payload.birth_day,
                     "visit_count": visit_count,
                     "last_visit_at": now_iso,
                     "opted_in": True,
@@ -294,71 +548,15 @@ async def cashier_manual_customer_capture(
         )
         cust = created.data[0]
 
-    jackpots_today = get_jackpots_awarded_today(store["id"])
-    roll = roll_weighted_discount(
-        min_discount=int(store.get("min_discount") or 1),
-        max_discount=int(store.get("max_discount") or 20),
-        safe_cap=int(store.get("safe_cap") or 10),
-        safe_weight=float(store.get("safe_weight") or 0.95),
-        discount_mode=store.get("discount_mode") or "weighted_default",
-        custom_reward_slots=store.get("custom_reward_slots"),
-        visit_count=visit_count,
-        jackpots_awarded_today=jackpots_today,
-        daily_jackpot_limit=int(store.get("daily_jackpot_limit") or 1),
-    )
-
-    expiry_mins = int(store.get("coupon_expiry_minutes") or 10)
-    coupon = create_coupon_record(
-        store_id=store["id"],
-        customer_id=cust["id"],
-        trigger_type="welcome",
-        validity_minutes=expiry_mins,
-        reward_type="percent_discount",
-        discount_percent=roll.discount_percent,
-        is_jackpot=roll.is_jackpot,
-        issued_by="cashier_manual",
-        is_redeemed=roll.is_better_luck,
-    )
-
-    if roll.is_better_luck:
-        rendered_preview = f"Thanks for visiting {store['name']}! Visit #2 guarantees 6%–10% OFF."
-        wa_status = "better_luck_no_voucher"
-    else:
-        body_params = [
-            cust["name"],
-            store["name"],
-            f"{roll.discount_percent}% OFF",
-            coupon["code"],
-            f"{expiry_mins} mins",
-        ]
-        rendered_preview = render_master_template("welcome_reward", body_params)
-        wa_res = await send_whatsapp_template(
-            store=store,
-            customer=cust,
-            template_name="welcome_reward",
-            body_params=body_params,
-            rendered_preview=rendered_preview,
-            trigger_type="welcome",
-            message_category="utility",
-            coupon_id=coupon["id"],
-        )
-        wa_status = wa_res["status"]
-
     return CashierManualCaptureResponse(
         customer_id=cust["id"],
         customer_name=cust["name"],
         phone=phone_e164,
         masked_phone=mask_phone(phone_e164),
-        coupon_id=coupon["id"],
-        coupon_code=coupon["code"],
+        birth_month=cust.get("birth_month"),
+        birth_day=cust.get("birth_day"),
         visit_count=visit_count,
-        discount_percent=roll.discount_percent,
-        is_jackpot=roll.is_jackpot,
-        is_better_luck=roll.is_better_luck,
-        label=roll.label,
-        tier_reason=roll.tier_reason,
-        expires_at=coupon["expires_at"],
-        expiry_minutes=expiry_mins,
-        whatsapp_status=wa_status,
-        whatsapp_preview=rendered_preview,
+        reward_issued=False,
+        message=f"Saved {cust['name']} ({mask_phone(phone_e164)}) to customer database (Visit #{visit_count}, no gift card issued).",
+        created_at=now_utc,
     )
