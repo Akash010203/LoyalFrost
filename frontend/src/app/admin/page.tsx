@@ -14,7 +14,7 @@ import {
   sendAdminOwnerInvite,
   updateAdminStore,
 } from "@/lib/apiClient";
-import { isClerkConfigured } from "@/lib/clerkConfig";
+import { isClerkConfigured, isSuperAdminEmail } from "@/lib/clerkConfig";
 
 const ShopMapPicker = dynamic(() => import("@/components/ShopMapPicker").then((m) => m.ShopMapPicker), { ssr: false });
 
@@ -25,14 +25,6 @@ export default function SuperAdminPage() {
   return <SuperAdminWithClerk />;
 }
 
-const ALLOWED_SUPER_ADMIN_EMAILS = (
-  process.env.NEXT_PUBLIC_SUPER_ADMIN_EMAILS ||
-  "akashupadhyay0303@gmail.com,akashupadhyay010203@gmail.com"
-)
-  .split(",")
-  .map((e) => e.trim().toLowerCase())
-  .filter(Boolean);
-
 function SuperAdminWithClerk() {
   const { isLoaded, isSignedIn, getToken } = useAuth();
   const { isLoaded: userLoaded, user } = useUser();
@@ -41,7 +33,7 @@ function SuperAdminWithClerk() {
   if (!isLoaded || !userLoaded) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-[#F6F8FB] text-sm text-[#475569]">
-        Loading Clerk session...
+        Loading...
       </div>
     );
   }
@@ -57,22 +49,14 @@ function SuperAdminWithClerk() {
   }
 
   const userEmail = (user?.primaryEmailAddress?.emailAddress || "").trim().toLowerCase();
-  const isAllowedAdmin = Boolean(userEmail && ALLOWED_SUPER_ADMIN_EMAILS.includes(userEmail));
+  const isAllowedAdmin = isSuperAdminEmail(userEmail);
 
   if (!isAllowedAdmin) {
     return (
       <div className="flex min-h-screen flex-col items-center justify-center bg-[#F6F8FB] px-4 py-8">
         <div className="w-full max-w-md lf-card-elevated rounded-3xl p-6 text-center space-y-4">
-          <div className="flex justify-center">
-            <UserButton />
-          </div>
-          <span className="inline-block rounded-full bg-rose-50 px-3 py-1 text-[11px] font-semibold text-rose-700">
-            Access Restricted
-          </span>
-          <h1 className="text-xl font-bold text-[#0F172A]">Super Admin Only</h1>
-          <p className="text-xs text-[#475569]">
-            Signed in as <code className="font-mono font-semibold text-[#0F172A]">{userEmail || "unknown"}</code>. Only authorized Super Admin accounts can open this portal.
-          </p>
+          <h1 className="text-3xl font-bold text-[#0F172A]">404</h1>
+          <p className="text-sm font-semibold text-[#475569]">Page Not Found</p>
           <div className="flex gap-2 pt-2">
             <Link href="/dashboard" className="flex-1 inline-flex h-11 items-center justify-center rounded-xl bg-[#0B63F6] text-xs font-semibold text-white hover:bg-[#0952CC]">
               Go to Owner Portal

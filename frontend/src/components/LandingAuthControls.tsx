@@ -1,8 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { Show, SignInButton, SignUpButton, UserButton, useAuth } from "@clerk/nextjs";
-import { isClerkConfigured } from "@/lib/clerkConfig";
+import { Show, SignInButton, SignUpButton, UserButton, useAuth, useUser } from "@clerk/nextjs";
+import { isClerkConfigured, isSuperAdminEmail } from "@/lib/clerkConfig";
 
 function ClerkHeaderControls() {
   const { isLoaded } = useAuth();
@@ -58,4 +58,31 @@ export function LandingAuthControls() {
     return null;
   }
   return <ClerkHeaderControls />;
+}
+
+function ClerkAdminNavLink({ mobile = false }: { mobile?: boolean }) {
+  const { isLoaded, isSignedIn, user } = useUser();
+  if (!isLoaded || !isSignedIn) return null;
+  const email = user?.primaryEmailAddress?.emailAddress;
+  if (!isSuperAdminEmail(email)) return null;
+
+  if (mobile) {
+    return (
+      <Link href="/admin" className="flex flex-col items-center gap-0.5 rounded-lg py-1.5 text-[#475569]">
+        Admin
+      </Link>
+    );
+  }
+  return (
+    <Link href="/admin" className="rounded-md px-3 py-1.5 hover:text-[#0F172A]">
+      Agency Admin
+    </Link>
+  );
+}
+
+export function AdminNavLink({ mobile = false }: { mobile?: boolean }) {
+  if (!isClerkConfigured()) {
+    return null;
+  }
+  return <ClerkAdminNavLink mobile={mobile} />;
 }

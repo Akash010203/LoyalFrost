@@ -1,11 +1,23 @@
 "use client";
 import { Suspense, useState } from "react";
-import { SignIn, Show, UserButton } from "@clerk/nextjs";
+import { SignIn, Show, UserButton, useUser } from "@clerk/nextjs";
 import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ownerDemoAuth } from "@/lib/apiClient";
-import { isClerkConfigured } from "@/lib/clerkConfig";
+import { isClerkConfigured, isSuperAdminEmail } from "@/lib/clerkConfig";
+
+function SignedInAdminShortcut() {
+  const { user } = useUser();
+  if (!isSuperAdminEmail(user?.primaryEmailAddress?.emailAddress)) {
+    return null;
+  }
+  return (
+    <Link href="/admin" className="inline-flex h-11 items-center justify-center rounded-xl border border-[#E2E8F0] bg-white text-xs font-semibold text-[#0F172A] hover:border-[#0B63F6]">
+      Open Agency Admin
+    </Link>
+  );
+}
 
 export default function OwnerLoginPage() {
   const router = useRouter();
@@ -33,9 +45,7 @@ export default function OwnerLoginPage() {
                 <Link href="/dashboard" className="inline-flex h-11 items-center justify-center rounded-xl bg-[#0B63F6] text-sm font-semibold text-white hover:bg-[#0952CC]">
                   Open Owner Portal
                 </Link>
-                <Link href="/admin" className="inline-flex h-11 items-center justify-center rounded-xl border border-[#E2E8F0] bg-white text-xs font-semibold text-[#0F172A] hover:border-[#0B63F6]">
-                  Open Agency Admin
-                </Link>
+                <SignedInAdminShortcut />
               </div>
             </div>
           </Show>

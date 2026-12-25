@@ -1,6 +1,6 @@
 import Link from "next/link";
 import Image from "next/image";
-import { LandingAuthControls } from "@/components/LandingAuthControls";
+import { AdminNavLink, LandingAuthControls } from "@/components/LandingAuthControls";
 
 export default function HomePage() {
   return (
@@ -24,7 +24,7 @@ export default function HomePage() {
             <Link href="/c/brewhouse-cafe" className="rounded-md px-3 py-1.5 hover:text-[#0F172A]">Customer QR</Link>
             <Link href="/dashboard" className="rounded-md px-3 py-1.5 hover:text-[#0F172A]">Owner Portal</Link>
             <Link href="/redeem" className="rounded-md px-3 py-1.5 hover:text-[#0F172A]">Cashier PIN</Link>
-            <Link href="/admin" className="rounded-md px-3 py-1.5 hover:text-[#0F172A]">Agency Admin</Link>
+            <AdminNavLink />
           </nav>
 
           <div className="flex items-center gap-2">
@@ -108,12 +108,12 @@ export default function HomePage() {
       </main>
 
       {/* Fixed Phone-First Bottom Navigation */}
-      <nav className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-5 border-t border-[#E2E8F0] bg-white/95 px-1 pb-2 pt-1.5 backdrop-blur md:hidden text-[11px] font-medium">
-        <Link href="/" className="flex flex-col items-center gap-0.5 rounded-lg bg-[#EFF6FF] py-1.5 font-semibold text-[#0B63F6]">Home</Link>
-        <Link href="/c/brewhouse-cafe" className="flex flex-col items-center gap-0.5 rounded-lg py-1.5 text-[#475569]">QR</Link>
-        <Link href="/dashboard" className="flex flex-col items-center gap-0.5 rounded-lg py-1.5 text-[#475569]">Portal</Link>
-        <Link href="/redeem" className="flex flex-col items-center gap-0.5 rounded-lg py-1.5 text-[#475569]">Cashier</Link>
-        <Link href="/admin" className="flex flex-col items-center gap-0.5 rounded-lg py-1.5 text-[#475569]">Admin</Link>
+      <nav className="fixed inset-x-0 bottom-0 z-40 flex items-center justify-around border-t border-[#E2E8F0] bg-white/95 px-1 pb-2 pt-1.5 backdrop-blur md:hidden text-[11px] font-medium">
+        <Link href="/" className="flex flex-col items-center gap-0.5 rounded-lg bg-[#EFF6FF] px-3 py-1.5 font-semibold text-[#0B63F6]">Home</Link>
+        <Link href="/c/brewhouse-cafe" className="flex flex-col items-center gap-0.5 rounded-lg px-3 py-1.5 text-[#475569]">QR</Link>
+        <Link href="/dashboard" className="flex flex-col items-center gap-0.5 rounded-lg px-3 py-1.5 text-[#475569]">Portal</Link>
+        <Link href="/redeem" className="flex flex-col items-center gap-0.5 rounded-lg px-3 py-1.5 text-[#475569]">Cashier</Link>
+        <AdminNavLink mobile />
       </nav>
     </div>
   );
