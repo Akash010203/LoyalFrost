@@ -231,6 +231,7 @@ function OwnerDashboardView({
   const [nextVisitPct, setNextVisitPct] = useState(8);
   const [discountMode, setDiscountMode] = useState<"weighted_default" | "custom_outcomes">("weighted_default");
   const [safePct, setSafePct] = useState(95);
+  const [betterLuckPct, setBetterLuckPct] = useState(60);
   const [dailyCap, setDailyCap] = useState(1);
   const [minDisc, setMinDisc] = useState(1);
   const [safeCap, setSafeCap] = useState(10);
@@ -283,6 +284,7 @@ function OwnerDashboardView({
           setNextVisitPct(ov.store.next_visit_reward_percent ?? 8);
           setDiscountMode(ov.store.discount_mode || "weighted_default");
           setSafePct(Math.round((ov.store.safe_weight ?? 0.95) * 100));
+          setBetterLuckPct(Math.round((ov.store.better_luck_weight ?? 0.60) * 100));
           setDailyCap(ov.store.daily_jackpot_limit ?? 1);
           setMinDisc(ov.store.min_discount ?? 1);
           setSafeCap(ov.store.safe_cap ?? 10);
@@ -410,6 +412,7 @@ function OwnerDashboardView({
       await updateOwnerSettings(token, {
         discount_mode: discountMode,
         safe_weight: safePct / 100,
+        better_luck_weight: betterLuckPct / 100,
         daily_jackpot_limit: dailyCap,
         min_discount: minDisc,
         safe_cap: safeCap,
@@ -432,6 +435,7 @@ function OwnerDashboardView({
         max_discount: maxDisc,
         safe_cap: safeCap,
         safe_weight: safePct / 100,
+        better_luck_weight: betterLuckPct / 100,
         discount_mode: discountMode,
         custom_reward_slots: slots,
         visit_count: 1,
@@ -1008,7 +1012,7 @@ function OwnerDashboardView({
             <div className="flex flex-wrap items-center justify-between gap-3 lf-card rounded-2xl p-4">
               <label className="flex items-center gap-2 font-semibold cursor-pointer">
                 <input type="checkbox" checked={autoExpiryNudgeEnabled} onChange={(e) => setAutoExpiryNudgeEnabled(e.target.checked)} />
-                Also send automatic 48-hour expiry nudge for unredeemed vouchers (Quiet Hours: 9 PM – 9 AM IST)
+                Also send automatic 3–4 day expiry nudge for unredeemed vouchers (Quiet Hours: 9 PM – 9 AM IST)
               </label>
               <div className="flex flex-wrap gap-2">
                 <button type="button" onClick={handleRefreshAutoPreview} className="h-11 rounded-xl border border-[#E2E8F0] bg-white px-4 font-semibold text-[#0F172A] hover:border-[#0B63F6]">
@@ -1070,8 +1074,53 @@ function OwnerDashboardView({
             </div>
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              {giftRewardMode === "better_luck_next_visit" && (
+                <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-4 sm:col-span-2 lg:col-span-4 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <span className="font-bold text-[#0F172A]">Visit #1 Split (Better Luck / Safe / Jackpot)</span>
+                      <p className="text-[11px] text-[#475569]">
+                        Better Luck: <b className="text-amber-800">{betterLuckPct}%</b> · Safe:{" "}
+                        <b className="text-emerald-700">{Math.max(0, 100 - betterLuckPct - Math.min(100 - betterLuckPct, 100 - safePct))}%</b> · Jackpot:{" "}
+                        <b className="text-[#0B63F6]">{Math.min(100 - betterLuckPct, 100 - safePct)}%</b>
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => { setBetterLuckPct(60); setSafePct(95); }}
+                      className="rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-900 hover:bg-amber-100"
+                    >
+                      Preset: 60% / 35% / 5%
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <span className="font-semibold text-[#0F172A] whitespace-nowrap">Better Luck %</span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={90}
+                      value={betterLuckPct}
+                      onChange={(e) => setBetterLuckPct(Number(e.target.value))}
+                      className="w-full"
+                    />
+                    <input
+                      type="number"
+                      min={0}
+                      max={90}
+                      value={betterLuckPct}
+                      onChange={(e) => setBetterLuckPct(Math.max(0, Math.min(90, Number(e.target.value))))}
+                      className="h-9 w-16 rounded-lg border border-[#E2E8F0] bg-white px-2 text-center font-bold"
+                    />
+                  </div>
+                </div>
+              )}
               <div className="rounded-xl border border-[#E2E8F0] bg-[#F6F8FB] p-4">
-                <div className="flex justify-between font-semibold"><span>Safe Zone vs Jackpot</span><span className="text-[#0B63F6]">{safePct}% / {100 - safePct}%</span></div>
+                <div className="flex justify-between font-semibold">
+                  <span>{giftRewardMode === "better_luck_next_visit" ? "Jackpot Share (Target %)" : "Safe Zone vs Jackpot"}</span>
+                  <span className="text-[#0B63F6]">
+                    {giftRewardMode === "better_luck_next_visit" ? `${100 - safePct}% Jackpot` : `${safePct}% / ${100 - safePct}%`}
+                  </span>
+                </div>
                 <input type="range" min={50} max={99} value={safePct} onChange={(e) => setSafePct(Number(e.target.value))} className="mt-3 w-full" />
               </div>
               <div className="rounded-xl border border-[#E2E8F0] bg-[#F6F8FB] p-4">

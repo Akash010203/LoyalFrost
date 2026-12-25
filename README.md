@@ -16,6 +16,7 @@ Run in order in the Supabase SQL Editor:
 7. `supabase/migrations/007_supabase_rls_and_indexes.sql`
 8. `supabase/migrations/008_index_message_logs_customer.sql`
 9. `supabase/migrations/009_cashier_optional_email.sql`
+10. `supabase/migrations/010_better_luck_weight.sql`
 
 ## Routes
 - `/` — Landing page, live QR hero card, and 1-Day Owner Trial CTA

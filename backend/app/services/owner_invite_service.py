@@ -26,6 +26,27 @@ def _send_smtp_sync(
         server.send_message(msg)
 
 
+async def lookup_clerk_user_id_by_email(owner_email: str) -> str | None:
+    """Look up an existing Clerk user ID by email via Clerk Backend API, if present."""
+    settings = get_settings()
+    if not settings.clerk_secret_key.strip() or settings.clerk_secret_key.startswith("sk_test_replace"):
+        return None
+    try:
+        async with httpx.AsyncClient(timeout=6.0) as client:
+            resp = await client.get(
+                "https://api.clerk.com/v1/users",
+                headers={"Authorization": f"Bearer {settings.clerk_secret_key.strip()}"},
+                params={"email_address": owner_email.strip().lower(), "limit": 1},
+            )
+        if resp.status_code == 200:
+            users = resp.json()
+            if isinstance(users, list) and users:
+                return users[0].get("id")
+    except Exception:
+        return None
+    return None
+
+
 async def send_owner_onboarding_email(
     owner_email: str,
     store_name: str,

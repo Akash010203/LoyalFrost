@@ -21,7 +21,7 @@ from app.schemas.admin import (
     AdminUpdateStoreRequest,
 )
 from app.services.industry_presets import get_industry_preset
-from app.services.owner_invite_service import send_owner_onboarding_email
+from app.services.owner_invite_service import lookup_clerk_user_id_by_email, send_owner_onboarding_email
 from app.services.phone_utils import normalize_indian_phone
 
 router = APIRouter(prefix="/api/v1/admin", tags=["Agency Super-Admin"])
@@ -56,6 +56,7 @@ def _serialize_admin_summary(
         lat=s.get("lat"),
         lng=s.get("lng"),
         owner_email=s.get("owner_email"),
+        clerk_user_id=s.get("clerk_user_id"),
         owner_phone_e164=s.get("owner_phone_e164"),
         unique_qr_token=s.get("unique_qr_token"),
         whatsapp_sender_phone=s.get("whatsapp_sender_phone"),
@@ -178,6 +179,7 @@ async def admin_create_store(
     owner_phone = normalize_indian_phone(payload.owner_phone_e164) if payload.owner_phone_e164 else None
     wa_sender = normalize_indian_phone(payload.whatsapp_sender_phone) if payload.whatsapp_sender_phone else None
     days = payload.reminder_days or preset["reminder_interval_days"]
+    resolved_clerk_id = await lookup_clerk_user_id_by_email(owner_email_clean) if owner_email_clean else None
 
     if is_placeholder_supabase():
         if any(s["slug"] == payload.slug for s in DEMO_STORES):
@@ -214,6 +216,7 @@ async def admin_create_store(
             "avg_bill_value_inr": preset["avg_bill_value_inr"],
             "monthly_message_cap": payload.monthly_message_cap,
             "owner_email": owner_email_clean,
+            "clerk_user_id": resolved_clerk_id,
             "owner_phone_e164": owner_phone,
             "unique_qr_token": secrets.token_hex(12),
             "whatsapp_sender_phone": wa_sender,
@@ -233,7 +236,7 @@ async def admin_create_store(
         DEMO_STORES.insert(0, new_store)
         invite_res = (
             await send_owner_onboarding_email(owner_email_clean, new_store["name"], payload.cashier_pin)
-            if owner_email_clean
+            if (owner_email_clean and payload.send_clerk_invite)
             else {}
         )
         return _serialize_admin_summary(
@@ -269,6 +272,7 @@ async def admin_create_store(
         "address": payload.address,
         "google_review_url": payload.google_review_url,
         "owner_email": owner_email_clean,
+        "clerk_user_id": resolved_clerk_id,
         "owner_phone_e164": owner_phone,
         "unique_qr_token": secrets.token_hex(12),
         "whatsapp_sender_phone": wa_sender,
@@ -301,7 +305,7 @@ async def admin_create_store(
     created = resp.data[0]
     invite_res = (
         await send_owner_onboarding_email(owner_email_clean, created["name"], payload.cashier_pin)
-        if owner_email_clean
+        if (owner_email_clean and payload.send_clerk_invite)
         else {}
     )
     return _serialize_admin_summary(

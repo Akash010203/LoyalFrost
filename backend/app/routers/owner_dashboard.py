@@ -105,6 +105,7 @@ def _serialize_store_settings(store: Dict[str, Any]) -> StoreSettingsResponse:
         max_discount=int(store["max_discount"]),
         safe_cap=int(store["safe_cap"]),
         safe_weight=float(store["safe_weight"]),
+        better_luck_weight=float(store["better_luck_weight"]) if store.get("better_luck_weight") is not None else 0.60,
         discount_mode=store.get("discount_mode") or "weighted_default",
         custom_reward_slots=slots,
         daily_jackpot_limit=int(store.get("daily_jackpot_limit") or 1),
@@ -371,6 +372,7 @@ def simulate_discount(
         visit_count=payload.visit_count,
         daily_jackpot_limit=payload.daily_jackpot_limit,
         gift_reward_mode=store.get("gift_reward_mode") or "weighted_custom",
+        better_luck_weight=payload.better_luck_weight,
     )
 
 

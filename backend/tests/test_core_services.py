@@ -369,15 +369,15 @@ def test_three_gift_reward_modes(monkeypatch):
     assert r2_v2.is_better_luck is False
     assert r2_v2.discount_percent >= 6
 
-    # Option 1 (better_luck_next_visit): Visit #1 can land on Better Luck, Visit #2+ always wins instant reward
-    seen_bl = any(
-        roll_weighted_discount(
-            1, 20, 10, 0.95, visit_count=1, jackpots_awarded_today=0, daily_jackpot_limit=1,
-            gift_reward_mode="better_luck_next_visit"
-        ).is_better_luck
-        for _ in range(120)
+    # Option 1 (better_luck_next_visit): Visit #1 uses 60% Better Luck / 35% Safe / 5% Jackpot, Visit #2+ always wins instant reward
+    from app.services.discount_engine import simulate_rolls
+    sim1 = simulate_rolls(
+        trials=2000, min_discount=2, max_discount=20, safe_cap=10, safe_weight=0.95,
+        visit_count=1, daily_jackpot_limit=1000, gift_reward_mode="better_luck_next_visit", better_luck_weight=0.60
     )
-    assert seen_bl is True
+    assert 50.0 <= sim1.better_luck_percent <= 70.0
+    assert 25.0 <= sim1.safe_zone_percent <= 45.0
+    assert 1.0 <= sim1.jackpot_percent <= 10.0
     for _ in range(25):
         r1_v2 = roll_weighted_discount(
             1, 20, 10, 0.95, visit_count=2, jackpots_awarded_today=0, daily_jackpot_limit=1,
@@ -515,6 +515,44 @@ def test_owner_isolation_email_invite_and_cashier_email_login(monkeypatch):
     finally:
         app.dependency_overrides.pop(require_super_admin, None)
 
+    # 6. One-time voucher expiry & single-use enforcement
+    from datetime import datetime, timedelta, timezone
+    from app.core.demo_state import DEMO_COUPONS
+
+    c1_tok = client.post("/api/v1/cashier/brewhouse-cafe/auth", json={"pin": "1234"}).json()["access_token"]
+    c1_hdr = {"Authorization": f"Bearer {c1_tok}"}
+    exp_code = "EXP-TEST-0001"
+    DEMO_COUPONS[exp_code] = {
+        "coupon_id": "demo-cp-exp-1",
+        "store_id": "demo-store-1",
+        "code": exp_code,
+        "reward_type": "percent_discount",
+        "discount_percent": 10,
+        "flat_amount_inr": None,
+        "min_bill_inr": 0,
+        "freebie_label": None,
+        "personal_note": None,
+        "is_jackpot": False,
+        "trigger_type": "welcome",
+        "issued_by": "system_auto",
+        "is_redeemed": False,
+        "redeemed_at": None,
+        "valid_from": datetime.now(timezone.utc) - timedelta(hours=2),
+        "expires_at": datetime.now(timezone.utc) - timedelta(minutes=5),
+        "customer_name": "Expired Guest",
+        "masked_phone": "+91 XXXXX-0001",
+        "visit_count": 1,
+    }
+    ver_exp = client.post("/api/v1/cashier/brewhouse-cafe/verify", headers=c1_hdr, json={"query": exp_code})
+    assert ver_exp.status_code == 200
+    assert ver_exp.json()["status"] == "expired"
+    red_exp = client.post(
+        "/api/v1/cashier/brewhouse-cafe/redeem",
+        headers=c1_hdr,
+        json={"coupon_id": "demo-cp-exp-1", "bill_amount_inr": 500},
+    )
+    assert red_exp.status_code == 410
+
     custom_login = client.post(
         "/api/v1/cashier/login",
         json={"owner_email": "newcafe@gmail.com", "pin": "5678"},
@@ -565,6 +603,44 @@ def test_owner_isolation_email_invite_and_cashier_email_login(monkeypatch):
         assert find_demo("new-bean-cafe") is None
     finally:
         app.dependency_overrides.pop(require_super_admin, None)
+
+    # 6. One-time voucher expiry & single-use enforcement
+    from datetime import datetime, timedelta, timezone
+    from app.core.demo_state import DEMO_COUPONS
+
+    c1_tok = client.post("/api/v1/cashier/brewhouse-cafe/auth", json={"pin": "1234"}).json()["access_token"]
+    c1_hdr = {"Authorization": f"Bearer {c1_tok}"}
+    exp_code = "EXP-TEST-0001"
+    DEMO_COUPONS[exp_code] = {
+        "coupon_id": "demo-cp-exp-1",
+        "store_id": "demo-store-1",
+        "code": exp_code,
+        "reward_type": "percent_discount",
+        "discount_percent": 10,
+        "flat_amount_inr": None,
+        "min_bill_inr": 0,
+        "freebie_label": None,
+        "personal_note": None,
+        "is_jackpot": False,
+        "trigger_type": "welcome",
+        "issued_by": "system_auto",
+        "is_redeemed": False,
+        "redeemed_at": None,
+        "valid_from": datetime.now(timezone.utc) - timedelta(hours=2),
+        "expires_at": datetime.now(timezone.utc) - timedelta(minutes=5),
+        "customer_name": "Expired Guest",
+        "masked_phone": "+91 XXXXX-0001",
+        "visit_count": 1,
+    }
+    ver_exp = client.post("/api/v1/cashier/brewhouse-cafe/verify", headers=c1_hdr, json={"query": exp_code})
+    assert ver_exp.status_code == 200
+    assert ver_exp.json()["status"] == "expired"
+    red_exp = client.post(
+        "/api/v1/cashier/brewhouse-cafe/redeem",
+        headers=c1_hdr,
+        json={"coupon_id": "demo-cp-exp-1", "bill_amount_inr": 500},
+    )
+    assert red_exp.status_code == 410
 
 
 

@@ -61,6 +61,7 @@ class StorePublicResponse(BaseModel):
 class StoreSettingsResponse(StorePublicResponse):
     safe_cap: int
     safe_weight: float
+    better_luck_weight: float = 0.60
     daily_jackpot_limit: int = 1
     custom_reward_slots: List[Dict[str, Any]] = Field(default_factory=list)
     reminder_interval_days: int
@@ -110,6 +111,7 @@ class StoreSettingsUpdate(BaseModel):
     max_discount: Optional[int] = Field(default=None, ge=1, le=95)
     safe_cap: Optional[int] = Field(default=None, ge=1, le=95)
     safe_weight: Optional[float] = Field(default=None, gt=0.0, le=1.0)
+    better_luck_weight: Optional[float] = Field(default=None, ge=0.0, le=0.90)
     discount_mode: Optional[DiscountMode] = None
     next_visit_reward_percent: Optional[int] = Field(default=None, ge=1, le=95)
     custom_reward_slots: Optional[List[CustomRewardSlot]] = None
@@ -171,6 +173,7 @@ class DiscountSimulationRequest(BaseModel):
     max_discount: int = Field(default=20, ge=1, le=95)
     safe_cap: int = Field(default=10, ge=1, le=95)
     safe_weight: float = Field(default=0.95, gt=0.0, le=1.0)
+    better_luck_weight: float = Field(default=0.60, ge=0.0, le=0.90)
     discount_mode: DiscountMode = "weighted_default"
     custom_reward_slots: Optional[List[CustomRewardSlot]] = None
     visit_count: int = Field(default=1, ge=1, le=20)

@@ -80,7 +80,7 @@ async def run_daily_retention_job(dry_run: bool = False) -> Dict[str, Any]:
     Runs automatically without asking the owner each time:
       1. Comfortable AI Birthday Wishes (with linked 1-20% / Custom Odds + optional attached image)
       2. Comfortable AI Normal Inactivity Reminders (with linked 1-20% / Custom Odds + optional attached image)
-      3. 48-Hour Expiry Nudge for unredeemed coupons
+      3. 3–4 Day Expiry Nudge for unredeemed coupons
       4. 2-Day Owner Subscription Expiry WhatsApp Alerts
     """
     sb = get_supabase_client()
@@ -280,9 +280,9 @@ async def run_daily_retention_job(dry_run: bool = False) -> Dict[str, Any]:
                 store_detail["inactivity"] += 1
                 summary["inactivity_sent"] += 1
 
-        # 3. 48-HOUR EXPIRY NUDGE
+        # 3. 3-4 DAY EXPIRY NUDGE
         if store.get("auto_expiry_nudge_enabled", True):
-            expiry_window_end = (now_utc + timedelta(hours=48)).isoformat()
+            expiry_window_end = (now_utc + timedelta(days=4)).isoformat()
             expiring_coupons = (
                 sb.table("coupons")
                 .select("*, customers(*)")

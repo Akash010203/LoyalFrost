@@ -61,6 +61,7 @@ DEMO_STORES: List[Dict[str, Any]] = [
         "capture_mode": "qr_scan",
         "gift_reward_mode": "weighted_custom",
         "next_visit_reward_percent": 8,
+        "better_luck_weight": 0.60,
         "subscription_end_date": "2027-01-24",
         "is_active": True,
         "is_demo_mode": True,

@@ -281,17 +281,27 @@ export default function CashierRedeemPage() {
                     }`}
                   >
                     {coupon.status === "valid"
-                      ? "Valid Voucher"
+                      ? "Valid Voucher (One-Time Use)"
                       : coupon.status === "upcoming"
                       ? "Next-Visit Pass (Unlocks Next Visit)"
                       : coupon.status === "expired"
-                      ? "Expired"
-                      : "Already Used"}
+                      ? "Expired — No Validation"
+                      : "Already Used — One-Time Only"}
                   </span>
                   <h2 className="mt-2 text-2xl font-bold text-[#0F172A]">{coupon.reward_badge}</h2>
                   <p className="mt-1 text-xs text-[#475569]">
                     {coupon.customer_name} ({coupon.masked_phone}) · Visit #{coupon.visit_count} · Code: <code className="font-mono font-bold">{coupon.code}</code>
                   </p>
+                  {coupon.status === "expired" && (
+                    <p className="mt-2 rounded-lg border border-rose-200 bg-white px-3 py-2 text-xs font-semibold text-rose-700">
+                      This one-time voucher has expired and has no validity. It cannot be redeemed.
+                    </p>
+                  )}
+                  {coupon.status === "redeemed" && (
+                    <p className="mt-2 rounded-lg border border-rose-200 bg-white px-3 py-2 text-xs font-semibold text-rose-700">
+                      This one-time voucher was already redeemed and cannot be validated again.
+                    </p>
+                  )}
                   {coupon.status === "upcoming" && (
                     <p className="mt-2 rounded-lg border border-amber-200 bg-white px-3 py-2 text-xs font-medium text-amber-900">
                       This &quot;Next Time You Can Have It&quot; gift pass unlocks on the customer&apos;s next visit

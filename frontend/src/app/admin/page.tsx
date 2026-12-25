@@ -106,6 +106,8 @@ function SuperAdminView({
 }) {
   const [overview, setOverview] = useState<any>(null);
   const [stores, setStores] = useState<any[]>([]);
+  const [drafts, setDrafts] = useState<Record<string, Record<string, any>>>({});
+  const [savingId, setSavingId] = useState<string | null>(null);
   const [openForm, setOpenForm] = useState(false);
   const [qrModalStore, setQrModalStore] = useState<any>(null);
   const [toast, setToast] = useState<string | null>(null);
@@ -116,6 +118,8 @@ function SuperAdminView({
   const [days, setDays] = useState(30);
   const [city, setCity] = useState("Bhopal");
   const [ownerEmail, setOwnerEmail] = useState("");
+  const [cashierPin, setCashierPin] = useState("1234");
+  const [sendClerkInvite, setSendClerkInvite] = useState(true);
   const [ownerPhone, setOwnerPhone] = useState("");
   const [waSender, setWaSender] = useState("");
   const [waPhoneId, setWaPhoneId] = useState("");
@@ -156,6 +160,8 @@ function SuperAdminView({
         lat,
         lng,
         owner_email: ownerEmail,
+        cashier_pin: cashierPin || "1234",
+        send_clerk_invite: sendClerkInvite,
         owner_phone_e164: ownerPhone || null,
         whatsapp_sender_phone: waSender || null,
         whatsapp_phone_number_id: waPhoneId || null,
@@ -177,55 +183,80 @@ function SuperAdminView({
     }
   };
 
-  const toggleMode = async (s: any) => {
-    const token = await getAuthToken();
-    if (!token) return;
-    const next = s.capture_mode === "qr_scan" ? "cashier_manual" : "qr_scan";
-    await updateAdminStore(token, s.id, { capture_mode: next });
-    setStores(stores.map((x) => (x.id === s.id ? { ...x, capture_mode: next } : x)));
-    setToast(`${s.name} switched to ${next === "qr_scan" ? "QR Scan ONLY" : "Cashier Manual ONLY"}.`);
+  const stageStoreChange = (s: any, patch: Record<string, any>) => {
+    setDrafts((prev) => {
+      const merged = { ...(prev[s.id] || {}), ...patch };
+      const cleaned: Record<string, any> = {};
+      for (const [k, v] of Object.entries(merged)) {
+        if ((s[k] ?? "") !== (v ?? "")) {
+          cleaned[k] = v;
+        }
+      }
+      if (Object.keys(cleaned).length === 0) {
+        const next = { ...prev };
+        delete next[s.id];
+        return next;
+      }
+      return { ...prev, [s.id]: cleaned };
+    });
   };
 
-  const changeGiftMode = async (
+  const handleSaveStore = async (s: any) => {
+    const pending = drafts[s.id];
+    if (!pending || Object.keys(pending).length === 0) return;
+    const token = await getAuthToken();
+    if (!token) return;
+    setSavingId(s.id);
+    try {
+      const updated = await updateAdminStore(token, s.id, pending);
+      setStores((prev) => prev.map((x) => (x.id === s.id ? { ...x, ...updated } : x)));
+      setDrafts((prev) => {
+        const next = { ...prev };
+        delete next[s.id];
+        return next;
+      });
+      setToast(`Saved changes for ${s.name}.`);
+    } catch (err: any) {
+      setToast(err.message || "Could not save changes.");
+    } finally {
+      setSavingId(null);
+    }
+  };
+
+  const handleUndoStore = (s: any) => {
+    setDrafts((prev) => {
+      const next = { ...prev };
+      delete next[s.id];
+      return next;
+    });
+    setToast(`Undid unsaved changes for ${s.name}.`);
+  };
+
+  const toggleMode = (s: any) => {
+    const current = drafts[s.id]?.capture_mode ?? s.capture_mode;
+    const next = current === "qr_scan" ? "cashier_manual" : "qr_scan";
+    stageStoreChange(s, { capture_mode: next });
+  };
+
+  const changeGiftMode = (
     s: any,
     nextMode: "better_luck_next_visit" | "weighted_custom" | "standard_current"
   ) => {
-    const token = await getAuthToken();
-    if (!token) return;
-    await updateAdminStore(token, s.id, { gift_reward_mode: nextMode });
-    setStores(stores.map((x) => (x.id === s.id ? { ...x, gift_reward_mode: nextMode } : x)));
-    const labels: Record<string, string> = {
-      better_luck_next_visit: "Option 1: Better Luck + Next-Visit Pass",
-      weighted_custom: "Option 2: 95/5 Mandatory + Custom Outcomes",
-      standard_current: "Option 3: Standard 95/5 Instant Rewards",
-    };
-    setToast(`${s.name} gift mode set to ${labels[nextMode]}.`);
+    stageStoreChange(s, { gift_reward_mode: nextMode });
   };
 
-  const toggleActive = async (s: any) => {
-    const token = await getAuthToken();
-    if (!token) return;
-    const next = !s.is_active;
-    await updateAdminStore(token, s.id, { is_active: next });
-    setStores(stores.map((x) => (x.id === s.id ? { ...x, is_active: next } : x)));
-    setToast(`${s.name} is now ${next ? "ACTIVE" : "PAUSED"}.`);
+  const toggleActive = (s: any) => {
+    const current = drafts[s.id]?.is_active ?? s.is_active;
+    stageStoreChange(s, { is_active: !current });
   };
 
-  const toggleDemo = async (s: any) => {
-    const token = await getAuthToken();
-    if (!token) return;
-    const next = !s.is_demo_mode;
-    await updateAdminStore(token, s.id, { is_demo_mode: next });
-    setStores(stores.map((x) => (x.id === s.id ? { ...x, is_demo_mode: next } : x)));
-    setToast(`${s.name} switched to ${next ? "Demo Mode" : "Live Meta WhatsApp"}.`);
+  const toggleDemo = (s: any) => {
+    const current = drafts[s.id]?.is_demo_mode ?? s.is_demo_mode;
+    stageStoreChange(s, { is_demo_mode: !current });
   };
 
-  const updateSubDate = async (s: any, nextDate: string) => {
-    const token = await getAuthToken();
-    if (!token) return;
-    await updateAdminStore(token, s.id, { subscription_end_date: nextDate });
-    setStores(stores.map((x) => (x.id === s.id ? { ...x, subscription_end_date: nextDate } : x)));
-    setToast(`Updated ${s.name} subscription end date to ${nextDate}.`);
+  const updateSubDate = (s: any, nextDate: string) => {
+    stageStoreChange(s, { subscription_end_date: nextDate });
   };
 
   const handleSendInvite = async (s: any) => {
@@ -360,6 +391,32 @@ function SuperAdminView({
               )}
               <input value={waPhoneId} onChange={(e) => setWaPhoneId(e.target.value)} placeholder="Optional Meta Phone Number ID" className="h-11 rounded-xl border border-[#E2E8F0] px-3.5 text-sm" />
             </div>
+            <div className="grid grid-cols-1 gap-3 rounded-xl border border-[#BFDBFE] bg-[#EFF6FF]/40 p-3 sm:grid-cols-3 items-center">
+              <div>
+                <label className="block text-[11px] font-semibold text-[#0F172A]">Initial Cashier PIN (4–6 digits)</label>
+                <input
+                  required
+                  minLength={4}
+                  maxLength={6}
+                  pattern="[0-9]{4,6}"
+                  inputMode="numeric"
+                  value={cashierPin}
+                  onChange={(e) => setCashierPin(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                  placeholder="1234"
+                  className="mt-1 h-10 w-full rounded-xl border border-[#E2E8F0] bg-white px-3 font-mono text-sm font-bold tracking-widest"
+                />
+              </div>
+              <label className="flex items-center gap-2 text-xs font-semibold text-[#0F172A] cursor-pointer sm:col-span-2">
+                <input
+                  type="checkbox"
+                  checked={sendClerkInvite}
+                  onChange={(e) => setSendClerkInvite(e.target.checked)}
+                />
+                <span>
+                  Auto-send Clerk Onboarding Invite to Owner Email (locks 1 email = 1 shop; cashier logs in at <code className="font-mono text-[#0B63F6]">/redeem</code> with Owner Email + PIN)
+                </span>
+              </label>
+            </div>
             <ShopMapPicker lat={lat} lng={lng} onChange={(la, ln, c) => { setLat(la); setLng(ln); if (c) setCity(c); }} />
             <button type="submit" className="h-11 rounded-xl bg-[#0F172A] px-6 font-semibold text-white">Create Shop</button>
           </form>
@@ -375,39 +432,54 @@ function SuperAdminView({
         <div className="lf-card rounded-2xl p-5">
           <h2 className="text-base font-bold">Client Shops</h2>
           <div className="mt-4 space-y-2.5">
-            {stores.map((s) => (
-              <div key={s.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E2E8F0] bg-[#F6F8FB] p-4 text-xs">
+            {stores.map((s) => {
+              const draft = drafts[s.id];
+              const view = draft ? { ...s, ...draft } : s;
+              const isDirty = Boolean(draft && Object.keys(draft).length > 0);
+              return (
+              <div
+                key={s.id}
+                className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border p-4 text-xs transition ${
+                  isDirty ? "border-[#0B63F6] bg-[#EFF6FF]/40" : "border-[#E2E8F0] bg-[#F6F8FB]"
+                }`}
+              >
                 <div className="space-y-1">
                   <p className="font-bold text-[#0F172A]">
-                    {s.name} <span className="font-mono text-[11px] text-[#64748B]">/{s.slug}</span>
-                    {s.is_trial_demo && <span className="ml-2 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] text-amber-800">1-Day Trial</span>}
+                    {view.name} <span className="font-mono text-[11px] text-[#64748B]">/{view.slug}</span>
+                    {view.is_trial_demo && <span className="ml-2 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] text-amber-800">1-Day Trial</span>}
+                    {isDirty && <span className="ml-2 rounded-full bg-[#0B63F6] px-2 py-0.5 text-[10px] font-semibold text-white">Unsaved changes</span>}
                   </p>
                   <p className="text-[#475569]">
-                    {s.custom_business_type || s.business_type} · {s.reminder_days || 30}d cycle · {s.customer_count ?? 0} customers
+                    {view.custom_business_type || view.business_type} · {view.reminder_days || 30}d cycle · {view.customer_count ?? 0} customers
                   </p>
                   <div className="flex flex-wrap items-center gap-2 text-[11px] text-[#64748B]">
-                    <span>Owner: {s.owner_email || "—"}</span>
+                    <span>Owner: {view.owner_email || "—"}</span>
+                    {view.owner_email && (
+                      <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${view.clerk_user_id ? "bg-emerald-100 text-emerald-800" : "bg-amber-100 text-amber-800"}`}>
+                        {view.clerk_user_id ? "Clerk Linked" : "Clerk Invite Pending"}
+                      </span>
+                    )}
                     <span>· Sub End:</span>
                     <input
                       type="date"
-                      value={s.subscription_end_date || ""}
+                      value={view.subscription_end_date || ""}
                       onChange={(e) => updateSubDate(s, e.target.value)}
                       className="rounded border border-[#E2E8F0] bg-white px-1.5 py-0.5 text-[11px]"
                     />
                   </div>
                 </div>
                 <div className="flex flex-wrap gap-2">
-                  <button type="button" onClick={() => toggleActive(s)} className={`rounded-lg px-3 py-1.5 font-semibold ${s.is_active ? "bg-emerald-600 text-white" : "bg-rose-600 text-white"}`}>
-                    {s.is_active ? "Active" : "Paused"}
+                  <button type="button" onClick={() => toggleActive(s)} className={`rounded-lg px-3 py-1.5 font-semibold ${view.is_active ? "bg-emerald-600 text-white" : "bg-rose-600 text-white"}`}>
+                    {view.is_active ? "Active" : "Paused"}
                   </button>
                   <button type="button" onClick={() => toggleDemo(s)} className="rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 font-semibold">
-                    {s.is_demo_mode ? "Demo" : "Live WA"}
+                    {view.is_demo_mode ? "Demo" : "Live WA"}
                   </button>
                   <button type="button" onClick={() => toggleMode(s)} className="rounded-lg border border-[#BFDBFE] bg-[#EFF6FF] px-3 py-1.5 font-semibold text-[#0B63F6]">
-                    {s.capture_mode === "cashier_manual" ? "System: Cashier Manual (No Gift Card)" : "System: Scanner (QR + Gift Cards)"}
+                    {view.capture_mode === "cashier_manual" ? "System: Cashier Manual (No Gift Card)" : "System: Scanner (QR + Gift Cards)"}
                   </button>
                   <select
-                    value={s.gift_reward_mode || "weighted_custom"}
+                    value={view.gift_reward_mode || "weighted_custom"}
                     onChange={(e) => changeGiftMode(s, e.target.value as any)}
                     className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 font-semibold text-amber-900"
                     title="Select 1 of 3 Gift Card / Reward Modes for this shop"
@@ -416,23 +488,43 @@ function SuperAdminView({
                     <option value="weighted_custom">Gift 2: 95/5 + Custom Odds</option>
                     <option value="standard_current">Gift 3: Standard 95/5 Instant</option>
                   </select>
-                  <button type="button" onClick={() => setQrModalStore(s)} className="rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 font-semibold">
+                  {isDirty && (
+                    <>
+                      <button
+                        type="button"
+                        disabled={savingId === s.id}
+                        onClick={() => handleSaveStore(s)}
+                        className="rounded-lg bg-[#0B63F6] px-3.5 py-1.5 font-semibold text-white hover:bg-[#0952CC] disabled:opacity-50"
+                      >
+                        {savingId === s.id ? "Saving..." : "Save"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleUndoStore(s)}
+                        className="rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 font-semibold text-[#0F172A] hover:bg-slate-100"
+                      >
+                        Undo
+                      </button>
+                    </>
+                  )}
+                  <button type="button" onClick={() => setQrModalStore(view)} className="rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 font-semibold">
                     Share QR
                   </button>
-                  {s.owner_email && (
-                    <button type="button" onClick={() => handleSendInvite(s)} className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 font-semibold text-emerald-800">
+                  {view.owner_email && (
+                    <button type="button" onClick={() => handleSendInvite(view)} className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 font-semibold text-emerald-800">
                       Email Owner Invite
                     </button>
                   )}
-                  <Link href={`/dashboard?storeId=${s.id}`} className="rounded-lg bg-[#0F172A] px-3 py-1.5 font-semibold text-white hover:bg-slate-800">Owner Portal</Link>
-                  <Link href={`/c/${s.slug}?qr=${s.unique_qr_token || ""}`} className="rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 font-semibold">Open QR</Link>
-                  <Link href={`/redeem/${s.slug}`} className="rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 font-semibold">Cashier</Link>
-                  <button type="button" onClick={() => handleDeleteStore(s)} className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 font-semibold text-rose-700 hover:bg-rose-100">
+                  <Link href={`/dashboard?storeId=${view.id}`} className="rounded-lg bg-[#0F172A] px-3 py-1.5 font-semibold text-white hover:bg-slate-800">Owner Portal</Link>
+                  <Link href={`/c/${view.slug}?qr=${view.unique_qr_token || ""}`} className="rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 font-semibold">Open QR</Link>
+                  <Link href={`/redeem/${view.slug}`} className="rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 font-semibold">Cashier</Link>
+                  <button type="button" onClick={() => handleDeleteStore(view)} className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 font-semibold text-rose-700 hover:bg-rose-100">
                     Delete
                   </button>
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       </main>

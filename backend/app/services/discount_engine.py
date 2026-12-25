@@ -57,23 +57,43 @@ def roll_weighted_discount(
     jackpots_awarded_today: int = 0,
     daily_jackpot_limit: int = 1,
     gift_reward_mode: str = "weighted_custom",
+    better_luck_weight: float = 0.60,
 ) -> DiscountRoll:
     """
     Generate a server-side discount roll supporting the 3 Admin-enabled Gift/Reward Modes:
-    - better_luck_next_visit: Visit 1 may roll "Better Luck Next Time" (which issues a Next-Visit Pass); Visit 2+ guaranteed 6-10%.
+    - better_luck_next_visit: Visit 1 uses better_luck_weight (default 60% Better Luck / 35% Safe / 5% Jackpot); Visit 2+ guaranteed 6-10%.
     - weighted_custom: Mandatory 95/5 weighted baseline + owner can customize slots (e.g. add Better Luck Next Time).
     - standard_current: Standard weighted 95/5 instant 1-20% reward (never Better Luck Next Time).
     """
     jackpot_allowed = jackpots_awarded_today < max(0, int(daily_jackpot_limit))
 
-    effective_mode = discount_mode
-    effective_slots = custom_reward_slots
-    if gift_reward_mode == "standard_current":
+    if gift_reward_mode == "better_luck_next_visit":
+        if visit_count <= 1:
+            bl_prob = max(0.0, min(0.90, float(better_luck_weight)))
+            jp_prob = min(1.0 - bl_prob, max(0.0, 1.0 - float(safe_weight)))
+            bl_cutoff = int(round(bl_prob * 1000))
+            jp_cutoff = min(1000, bl_cutoff + int(round(jp_prob * 1000)))
+            roll_1000 = secrets.randbelow(1000)
+
+            if roll_1000 < bl_cutoff:
+                return DiscountRoll(0, False, True, "Better Luck Next Time", "better_luck_next_visit")
+
+            if jackpot_allowed and roll_1000 < jp_cutoff and max_discount > safe_cap:
+                low = min(max_discount, safe_cap + 1)
+                pct = low + secrets.randbelow(max(1, max_discount - low + 1))
+                return DiscountRoll(pct, True, False, f"{pct}% OFF Jackpot", "jackpot")
+
+            safe_low = min_discount
+            safe_high = max(safe_low, min(safe_cap, max_discount))
+            pct = safe_low + secrets.randbelow(max(1, safe_high - safe_low + 1))
+            return DiscountRoll(pct, False, False, f"{pct}% OFF", "safe_zone")
         effective_mode = "weighted_default"
-    elif gift_reward_mode == "better_luck_next_visit":
-        effective_mode = "custom_outcomes"
-        has_bl = bool(custom_reward_slots and any(bool(s.get("is_better_luck")) or int(s.get("discount_percent", 0)) == 0 for s in custom_reward_slots))
-        effective_slots = custom_reward_slots if has_bl else DEFAULT_BETTER_LUCK_SLOTS
+        effective_slots = custom_reward_slots
+    else:
+        effective_mode = discount_mode
+        effective_slots = custom_reward_slots
+        if gift_reward_mode == "standard_current":
+            effective_mode = "weighted_default"
 
     # --- MODE A: CUSTOM OUTCOMES / BETTER LUCK ---
     if effective_mode == "custom_outcomes" and effective_slots:
@@ -161,6 +181,7 @@ def simulate_rolls(
     visit_count: int = 1,
     daily_jackpot_limit: int = 1000,
     gift_reward_mode: str = "weighted_custom",
+    better_luck_weight: float = 0.60,
 ) -> SimulationStats:
     rolls = [
         roll_weighted_discount(
@@ -174,6 +195,7 @@ def simulate_rolls(
             jackpots_awarded_today=0,
             daily_jackpot_limit=daily_jackpot_limit,
             gift_reward_mode=gift_reward_mode,
+            better_luck_weight=better_luck_weight,
         )
         for _ in range(trials)
     ]

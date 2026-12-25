@@ -192,6 +192,7 @@ async def capture_customer(
             jackpots_awarded_today=0,
             daily_jackpot_limit=int(store.get("daily_jackpot_limit") or 1),
             gift_reward_mode=store.get("gift_reward_mode") or "weighted_custom",
+            better_luck_weight=float(store["better_luck_weight"]) if store.get("better_luck_weight") is not None else 0.60,
         )
         expiry_mins = int(store.get("coupon_expiry_minutes") or 10)
         now_utc = datetime.now(timezone.utc)
@@ -421,6 +422,7 @@ async def capture_customer(
         jackpots_awarded_today=jackpots_today,
         daily_jackpot_limit=int(store.get("daily_jackpot_limit") or 1),
         gift_reward_mode=gift_mode,
+        better_luck_weight=float(store["better_luck_weight"]) if store.get("better_luck_weight") is not None else 0.60,
     )
 
     next_visit_code = None

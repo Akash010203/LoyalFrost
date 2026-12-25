@@ -27,6 +27,7 @@ class AdminCreateStoreRequest(BaseModel):
     google_review_url: Optional[str] = None
     cashier_pin: str = Field(default="1234", pattern=r"^\d{4,6}$")
     owner_email: Optional[str] = None
+    send_clerk_invite: bool = True
     owner_phone_e164: Optional[str] = None
     whatsapp_sender_phone: Optional[str] = None
     whatsapp_phone_number_id: Optional[str] = None
@@ -71,6 +72,7 @@ class AdminStoreSummary(BaseModel):
     lat: Optional[float] = None
     lng: Optional[float] = None
     owner_email: Optional[str] = None
+    clerk_user_id: Optional[str] = None
     owner_phone_e164: Optional[str] = None
     unique_qr_token: Optional[str] = None
     whatsapp_sender_phone: Optional[str] = None

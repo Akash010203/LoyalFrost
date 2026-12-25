@@ -321,6 +321,7 @@ export interface OwnerAnalyticsResponse {
     max_discount: number;
     safe_cap: number;
     safe_weight: number;
+    better_luck_weight?: number;
     daily_jackpot_limit: number;
     coupon_expiry_minutes: number;
     auto_retention_enabled: boolean;
@@ -481,6 +482,7 @@ export function simulateOwnerDiscount(
     max_discount: number;
     safe_cap: number;
     safe_weight: number;
+    better_luck_weight?: number;
     discount_mode: "weighted_default" | "custom_outcomes";
     custom_reward_slots?: CustomRewardSlot[];
     visit_count?: number;
